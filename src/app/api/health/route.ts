@@ -1,0 +1,32 @@
+import { NextResponse } from "next/server";
+import { getConfig } from "@/lib/config";
+import { ensureExpirySweeper, sweepExpiredJobs } from "@/lib/expiry";
+import { checkPrinterHealth } from "@/lib/printer";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export async function GET() {
+  const config = getConfig();
+  ensureExpirySweeper();
+  await sweepExpiredJobs();
+  const printer = await checkPrinterHealth(config);
+
+  return NextResponse.json({
+    demoMode: config.demoMode,
+    provider: config.paymentProvider,
+    razorpayKeyId:
+      config.paymentProvider === "razorpay"
+        ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || config.razorpayKeyId
+        : undefined,
+    pricingBwPaise: config.pricingBwPaise,
+    pricingColorPaise: config.pricingColorPaise,
+    maxFileBytes: config.maxFileBytes,
+    maxPages: config.maxPages,
+    maxCopies: config.maxCopies,
+    jobTtlMs: config.jobTtlMs,
+    upiPayeeVpa: config.upiPayeeVpa,
+    upiPayeeName: config.upiPayeeName,
+    printer,
+  });
+}

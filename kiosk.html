@@ -1,0 +1,879 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#05060c" />
+  <meta name="description" content="Self-service phone-first print kiosk. Upload a PDF or image, pay by UPI, and collect your pages automatically." />
+  <title>KioskPrint: Scan, pay by UPI, and print</title>
+  <style>
+    /* Hallmark · shape: app screen · genre: atmospheric · theme: Apple Liquid Glass (custom)
+     * nav: floating pill bar · signature: Apple Liquid Glass + traveling glow CTA · states: upload, options, summary, pay, status
+     * axes: dark/grotesk-sans/violet · posture: committed · contrast: pass · v2.0.0 */
+    /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 · weakest: none, standalone HTML export matches Next.js Apple Glow UI */
+
+    @property --glow-angle {
+      syntax: "<angle>";
+      initial-value: 0deg;
+      inherits: false;
+    }
+
+    :root {
+      color-scheme: dark;
+      --space-2xs: 4px;
+      --space-xs: 8px;
+      --space-sm: 12px;
+      --space-md: 16px;
+      --space-lg: 24px;
+      --space-xl: 32px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --dur-micro: 140ms;
+      --color-paper: #05060c;
+      --color-paper-2: rgba(255, 255, 255, 0.045);
+      --color-paper-3: rgba(255, 255, 255, 0.085);
+      --color-ink: #f5f5f7;
+      --color-ink-2: #d6dcff;
+      --color-muted: #98a0b8;
+      --color-rule: rgba(255, 255, 255, 0.1);
+      --color-rule-2: rgba(255, 255, 255, 0.18);
+      --color-accent: #5b46e8;
+      --color-accent-ink: #f5f5f7;
+      --color-focus: #a5b4fc;
+      --color-error: oklch(72% 0.16 25);
+      --color-glass-top: rgba(255, 255, 255, 0.08);
+      --color-glass-bot: rgba(255, 255, 255, 0.03);
+      --color-glass-rim: rgba(255, 255, 255, 0.18);
+      --color-glass-pill-top: rgba(255, 255, 255, 0.095);
+      --color-glass-pill-bot: rgba(255, 255, 255, 0.04);
+      --color-shadow-deep: rgba(0, 0, 0, 0.72);
+      --color-selection: rgba(124, 107, 255, 0.28);
+      --color-dot: rgba(152, 160, 184, 0.5);
+      --color-mask-solid: #05060c;
+      --color-halo-1: rgba(124, 107, 255, 0.34);
+      --color-halo-2: rgba(167, 139, 250, 0.18);
+      --color-halo-3: rgba(200, 107, 255, 0.08);
+      --color-ring-1: #93c5fd;
+      --color-ring-2: #c084fc;
+      --color-ring-3: #f472b6;
+      --color-ring-4: #fde047;
+      --color-ring-5: #6ee7b7;
+      --color-badge-bg: rgba(18, 21, 38, 0.92);
+      --color-well-dark: rgba(0, 0, 0, 0.3);
+      --color-mode-active: rgba(124, 107, 255, 0.22);
+      --color-mode-border: rgba(165, 180, 252, 0.65);
+      --color-btn-top: rgba(130, 108, 255, 0.86);
+      --color-btn-bot: rgba(78, 56, 210, 0.94);
+      --color-btn-shadow: rgba(20, 10, 60, 0.55);
+      --color-btn-rim: rgba(245, 245, 247, 0.45);
+      --color-btn-glow: rgba(124, 107, 255, 0.48);
+      --color-progress-start: rgba(214, 220, 255, 0.9);
+      --color-progress-end: #f5f5f7;
+      --color-receipt-bg: #f5f5f7;
+      --color-receipt-ink: #18181b;
+      --color-receipt-muted: #52525b;
+      --color-receipt-rule: #a1a1aa;
+      --color-alert-border: rgba(248, 113, 113, 0.55);
+      --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", system-ui, sans-serif;
+      --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", system-ui, sans-serif;
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body { overflow-x: clip; margin: 0; padding: 0; }
+    html { scrollbar-color: var(--color-muted) var(--color-paper); }
+    body {
+      background: var(--color-paper);
+      color: var(--color-ink);
+      font-family: var(--font-body);
+      font-size: 1rem;
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+      caret-color: var(--color-accent);
+    }
+    ::selection { background: var(--color-selection); color: var(--color-ink); }
+    :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
+    button, input { font: inherit; color: inherit; }
+    .num { font-variant-numeric: tabular-nums; }
+    [hidden] { display: none !important; }
+
+    .kiosk-shell {
+      position: relative;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding-bottom: env(safe-area-inset-bottom);
+      background: var(--color-paper);
+    }
+
+    .dot-grid-bg {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      opacity: 0.28;
+      background-image: radial-gradient(var(--color-dot) 1px, transparent 1px);
+      background-size: 22px 22px;
+      mask-image: radial-gradient(ellipse 75% 70% at 50% 45%, var(--color-mask-solid) 35%, transparent 100%);
+    }
+
+    .ambient-glow-ring {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      background: radial-gradient(
+        ellipse 68% 42% at 50% 88%,
+        var(--color-halo-1) 0%,
+        var(--color-halo-2) 38%,
+        var(--color-halo-3) 62%,
+        transparent 82%
+      );
+    }
+
+    .kiosk-column {
+      position: relative;
+      z-index: 1;
+      width: 100%;
+      max-width: 28rem;
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+    }
+
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      padding: var(--space-sm) var(--space-md) var(--space-xs);
+    }
+
+    .liquid-glass-pill {
+      display: flex;
+      height: 56px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 var(--space-md) 0 var(--space-xs);
+      border-radius: 9999px;
+      background: linear-gradient(180deg, var(--color-glass-pill-top) 0%, var(--color-glass-pill-bot) 100%);
+      backdrop-filter: blur(20px) saturate(160%);
+      -webkit-backdrop-filter: blur(20px) saturate(160%);
+      border: 1px solid var(--color-rule-2);
+      box-shadow: inset 0 1px 0 0 var(--color-glass-rim), 0 12px 32px -10px var(--color-shadow-deep);
+    }
+
+    .brand-btn {
+      display: flex;
+      align-items: center;
+      gap: var(--space-sm);
+      min-height: 44px;
+      padding-right: var(--space-xs);
+      border: none;
+      background: transparent;
+      border-radius: 9999px;
+      cursor: pointer;
+    }
+
+    .prismatic-ring {
+      width: 40px;
+      height: 40px;
+      padding: 2px;
+      border-radius: 9999px;
+      background: conic-gradient(from var(--glow-angle), var(--color-ring-4) 0deg, var(--color-ring-3) 90deg, var(--color-ring-5) 180deg, var(--color-ring-1) 270deg, var(--color-ring-4) 360deg);
+      animation: glow-spin 5s linear infinite;
+      display: inline-flex;
+      flex-shrink: 0;
+    }
+
+    .prismatic-ring-inner {
+      width: 100%;
+      height: 100%;
+      border-radius: 9999px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: radial-gradient(circle at 30% 25%, var(--color-rule-2), var(--color-badge-bg));
+      box-shadow: inset 0 1px 1px var(--color-glass-rim);
+    }
+
+    .step-badge {
+      border: 1px solid var(--color-rule-2);
+      background: var(--color-paper-3);
+      border-radius: 9999px;
+      padding: var(--space-2xs) var(--space-sm);
+      font-size: 0.75rem;
+      font-weight: 500;
+    }
+
+    .progress-track {
+      margin: var(--space-xs) var(--space-md) 0;
+      height: 3px;
+      overflow: hidden;
+      border-radius: 9999px;
+      background: var(--color-rule);
+    }
+
+    .glow-progress-fill {
+      width: 100%;
+      height: 100%;
+      transform-origin: left;
+      border-radius: 9999px;
+      background: linear-gradient(90deg, var(--color-progress-start) 0%, var(--color-progress-end) 100%);
+      transition: transform 200ms var(--ease-out);
+    }
+
+    main {
+      flex: 1;
+      padding: var(--space-md) var(--space-md) var(--space-xl);
+      display: flex;
+      flex-direction: column;
+      gap: var(--space-md);
+    }
+
+    .liquid-glass {
+      background: linear-gradient(180deg, var(--color-glass-top) 0%, var(--color-glass-bot) 100%);
+      backdrop-filter: blur(24px) saturate(160%);
+      -webkit-backdrop-filter: blur(24px) saturate(160%);
+      border: 1px solid var(--color-rule);
+      border-radius: 26px;
+      box-shadow: inset 0 1px 0 0 var(--color-glass-rim), 0 16px 36px -18px var(--color-shadow-deep);
+      padding: var(--space-md);
+    }
+
+    h1, h2 {
+      margin: 0;
+      font-family: var(--font-display);
+      font-weight: 600;
+      letter-spacing: -0.028em;
+      line-height: 1.08;
+      overflow-wrap: break-word;
+      min-width: 0;
+      text-wrap: balance;
+    }
+    h1 { font-size: 2rem; }
+    h2 { font-size: 1.6rem; }
+    p { margin: 0; }
+
+    .muted { color: var(--color-muted); }
+    .subtext { font-size: 0.875rem; color: var(--color-muted); }
+
+    dl.ledger { margin: var(--space-lg) 0 0; }
+    .ledger-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-md);
+      padding: var(--space-sm) 0;
+      border-top: 1px solid var(--color-rule);
+      font-size: 0.875rem;
+    }
+    .ledger-row:first-child { border-top: none; padding-top: 0; }
+    .ledger-row:last-child { padding-bottom: 0; }
+    .ledger-row dt { color: var(--color-muted); }
+    .ledger-row dd { margin: 0; font-weight: 500; text-align: right; }
+
+    .upload-trigger {
+      width: 100%;
+      min-height: 120px;
+      display: flex;
+      align-items: center;
+      gap: var(--space-md);
+      text-align: left;
+      background: transparent;
+      border: none;
+      border-radius: 16px;
+      cursor: pointer;
+      padding: 0;
+    }
+
+    .file-badge-box {
+      position: relative;
+      width: 64px;
+      height: 64px;
+      flex-shrink: 0;
+      border-radius: 16px;
+      border: 1px solid var(--color-rule-2);
+      background: linear-gradient(135deg, var(--color-mode-active), var(--color-paper-3));
+      box-shadow: inset 0 1px 1px var(--color-glass-rim);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .file-ext-chip {
+      position: absolute;
+      bottom: -4px;
+      left: -4px;
+      border-radius: 6px;
+      border: 1px solid var(--color-rule-2);
+      background: var(--color-badge-bg);
+      padding: var(--space-2xs) var(--space-xs);
+      font-size: 0.75rem;
+      font-weight: 600;
+    }
+
+    .upload-meter-box {
+      margin-top: var(--space-md);
+      border-radius: 16px;
+      border: 1px solid var(--color-rule);
+      background: var(--color-well-dark);
+      padding: var(--space-sm);
+    }
+
+    .stepper-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-md);
+    }
+
+    .mode-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: var(--space-sm);
+    }
+
+    .mode-card {
+      min-height: 68px;
+      border-radius: 22px;
+      border: 1px solid var(--color-rule);
+      background: var(--color-paper-2);
+      padding: var(--space-sm) var(--space-md);
+      text-align: left;
+      cursor: pointer;
+      color: var(--color-muted);
+      transition: background-color var(--dur-micro) var(--ease-out), border-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
+    }
+
+    .mode-card[aria-pressed="true"] {
+      border-color: var(--color-mode-border);
+      background: var(--color-mode-active);
+      color: var(--color-ink);
+      box-shadow: inset 0 1px 0 var(--color-glass-rim);
+    }
+
+    .apple-figure {
+      font-size: 1.875rem;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+
+    footer {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+      padding: var(--space-sm) var(--space-md) calc(var(--space-md) + env(safe-area-inset-bottom));
+    }
+
+    .btn-row { display: flex; gap: var(--space-sm); width: 100%; }
+
+    .glow-pill-btn {
+      position: relative;
+      display: block;
+      width: 100%;
+      border: none;
+      border-radius: 9999px;
+      padding: 2px;
+      cursor: pointer;
+      text-decoration: none;
+      background: conic-gradient(from var(--glow-angle), var(--color-rule) 0deg, var(--color-accent) 55deg, var(--color-ink) 88deg, var(--color-ring-2) 120deg, var(--color-rule) 190deg, var(--color-accent) 280deg, var(--color-rule) 360deg);
+      animation: glow-spin 3.8s linear infinite;
+      box-shadow: 0 12px 28px -8px var(--color-btn-glow);
+      transition: transform var(--dur-micro) var(--ease-out), opacity var(--dur-micro) var(--ease-out);
+      -webkit-tap-highlight-color: transparent;
+    }
+    .glow-pill-btn:active:not(:disabled) { transform: scale(0.985); }
+    .glow-pill-btn:disabled { opacity: 0.45; cursor: not-allowed; animation: none; box-shadow: none; }
+
+    .glow-pill-btn-inner {
+      display: flex;
+      width: 100%;
+      min-height: 50px;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-xs);
+      border-radius: 9999px;
+      padding: 0 var(--space-lg);
+      background: linear-gradient(180deg, var(--color-btn-top) 0%, var(--color-btn-bot) 100%);
+      box-shadow: inset 0 1.5px 1px var(--color-btn-rim), inset 0 -3px 8px var(--color-btn-shadow);
+      color: var(--color-accent-ink);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .glass-pill-secondary {
+      min-height: 50px;
+      min-width: 44px;
+      padding: 0 var(--space-md);
+      border-radius: 9999px;
+      border: 1px solid var(--color-rule-2);
+      background: var(--color-paper-2);
+      box-shadow: inset 0 1px 0 var(--color-glass-rim);
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: var(--space-xs);
+      white-space: nowrap;
+      transition: background-color var(--dur-micro) var(--ease-out), transform var(--dur-micro) var(--ease-out);
+    }
+    .glass-pill-secondary:hover:not(:disabled) { background: var(--color-paper-3); }
+    .glass-pill-secondary:active:not(:disabled) { transform: scale(0.985); }
+    .glass-pill-secondary:disabled { opacity: 0.45; cursor: not-allowed; }
+
+    .circle-btn { width: 44px; height: 44px; padding: 0; }
+
+    .alert-box {
+      border-color: var(--color-alert-border);
+      color: var(--color-ink);
+      font-size: 0.875rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: var(--space-sm);
+    }
+
+    .receipt-card {
+      background: var(--color-receipt-bg);
+      color: var(--color-receipt-ink);
+      border-radius: 20px;
+      padding: var(--space-lg);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8125rem;
+      line-height: 1.5;
+      box-shadow: 0 20px 50px -15px var(--color-shadow-deep);
+    }
+    .receipt-muted { color: var(--color-receipt-muted); }
+    .receipt-hr { border: none; border-top: 1px dashed var(--color-receipt-rule); margin: var(--space-sm) 0; }
+
+    @keyframes glow-spin {
+      to { --glow-angle: 360deg; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .prismatic-ring, .glow-pill-btn { animation: none; }
+      *, *::before, *::after { transition-duration: 0.01ms !important; }
+    }
+  
+/* ===== Glow v3 — Apple Liquid Glass, turned all the way up ===== */
+:root{--ease-spring:cubic-bezier(.34,1.56,.64,1);--violet:124,107,255;--blue:56,189,248;--pink:236,72,153}
+
+/* Aurora: three slow light sources + film grain behind everything */
+.ambient-glow-ring::before{content:"";position:absolute;inset:-25%;
+  background:
+    radial-gradient(38vmax 38vmax at 12% 8%,rgba(var(--violet),.42),transparent 62%),
+    radial-gradient(32vmax 32vmax at 92% 28%,rgba(var(--blue),.24),transparent 62%),
+    radial-gradient(40vmax 40vmax at 68% 96%,rgba(var(--pink),.26),transparent 62%);
+  filter:blur(36px);animation:aurora 26s ease-in-out infinite alternate}
+.dot-grid-bg::after{content:"";position:absolute;inset:0;opacity:.09;mix-blend-mode:overlay;
+  background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E")}
+@keyframes aurora{to{transform:translate3d(4%,-3%,0) rotate(14deg) scale(1.12)}}
+
+/* Glass: thicker blur, specular rim, light that follows the finger/cursor */
+.liquid-glass,.liquid-glass-pill{position:relative;
+  backdrop-filter:blur(40px) saturate(190%) brightness(1.08);-webkit-backdrop-filter:blur(40px) saturate(190%) brightness(1.08);
+  border-color:transparent;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 -18px 30px -22px rgba(var(--violet),.35),0 30px 70px -24px rgba(0,0,0,.9),0 0 60px -30px rgba(var(--violet),.55)}
+.liquid-glass{border-radius:30px}
+.liquid-glass::before,.liquid-glass-pill::before,.mode-card::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;
+  background:linear-gradient(155deg,rgba(255,255,255,.62),rgba(255,255,255,.07) 28%,rgba(255,255,255,.02) 62%,rgba(170,160,255,.45));
+  -webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+.liquid-glass::after,.liquid-glass-pill::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:radial-gradient(260px circle at var(--mx,50%) var(--my,0%),rgba(255,255,255,.13),transparent 65%);transition:opacity .3s}
+
+/* Type */
+h1{font-size:clamp(2.5rem,12vw,3.2rem);line-height:1;letter-spacing:-.045em;font-weight:700;
+  background:linear-gradient(180deg,#fff 20%,#c9c4ff 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+h2{font-size:1.9rem;letter-spacing:-.038em;font-weight:650;background:linear-gradient(180deg,#fff,#d6d2ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.apple-figure{background:linear-gradient(180deg,#fff,#cfcaff);-webkit-background-clip:text;background-clip:text;color:transparent;filter:drop-shadow(0 0 18px rgba(var(--violet),.55))}
+#live-total,#sum-total{font-size:2.4rem}
+.ledger-row{padding:14px 0;border-top-color:rgba(255,255,255,.07)}
+.ledger-row dd{color:var(--color-ink)}
+
+/* Header + progress */
+.liquid-glass-pill{height:60px}
+.step-badge{background:rgba(var(--violet),.18);border-color:rgba(165,180,252,.4);box-shadow:0 0 16px -4px rgba(var(--violet),.7)}
+.progress-track{height:4px;background:rgba(255,255,255,.07)}
+.glow-progress-fill{box-shadow:0 0 12px #fff,0 0 28px rgba(var(--violet),.9),0 0 48px rgba(var(--blue),.5);transition:transform .7s var(--ease-out)}
+.prismatic-ring{box-shadow:0 0 22px -2px rgba(192,132,252,.7),0 0 40px -8px rgba(96,165,250,.6)}
+
+/* Primary button: bloom underneath, light sweep across */
+.glow-pill-btn{isolation:isolate;box-shadow:0 18px 40px -10px rgba(var(--violet),.7);transition:transform .35s var(--ease-spring),filter .3s}
+.glow-pill-btn::before{content:"";position:absolute;inset:-3px;z-index:-1;border-radius:inherit;background:inherit;filter:blur(18px);opacity:.6}
+.glow-pill-btn:hover:not(:disabled){transform:translateY(-2px) scale(1.012);filter:brightness(1.1)}
+.glow-pill-btn:active:not(:disabled){transform:scale(.97)}
+.glow-pill-btn-inner{position:relative;overflow:hidden;min-height:56px;font-size:1.0625rem;letter-spacing:-.01em;text-shadow:0 1px 8px rgba(30,10,90,.5)}
+.glow-pill-btn-inner::after{content:"";position:absolute;inset:0;transform:translateX(-120%) skewX(-18deg);
+  background:linear-gradient(90deg,transparent,rgba(255,255,255,.4),transparent);animation:sweep 4.2s ease-in-out infinite}
+.glow-pill-btn:disabled .glow-pill-btn-inner::after,.glow-pill-btn:disabled::before{display:none}
+@keyframes sweep{0%,55%{transform:translateX(-120%) skewX(-18deg)}100%{transform:translateX(120%) skewX(-18deg)}}
+
+.glass-pill-secondary{min-height:56px;background:rgba(255,255,255,.07);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px);transition:background-color .2s,transform .35s var(--ease-spring)}
+.glass-pill-secondary:hover:not(:disabled){transform:translateY(-1px);background:rgba(255,255,255,.14)}
+.circle-btn{width:48px;height:48px;min-height:48px;font-size:1.4rem}
+:focus-visible{outline:none;box-shadow:0 0 0 3px rgba(165,180,252,.55),0 0 24px rgba(var(--violet),.5)}
+
+/* Choice cards */
+.mode-card{position:relative;min-height:84px;border-radius:26px;background:rgba(255,255,255,.04);border-color:transparent;transition:transform .35s var(--ease-spring),background-color .25s,box-shadow .3s}
+.mode-card:hover{transform:translateY(-2px)}
+.mode-card:active{transform:scale(.97)}
+.mode-card[aria-pressed="true"]{background:linear-gradient(160deg,rgba(var(--violet),.34),rgba(var(--blue),.12));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 0 0 1px rgba(165,180,252,.7),0 18px 44px -14px rgba(var(--violet),.8)}
+.mode-card[aria-pressed="true"]::after{content:"";position:absolute;top:12px;right:12px;width:20px;height:20px;border-radius:50%;
+  background:linear-gradient(180deg,#fff,#c4bfff);box-shadow:0 0 14px rgba(255,255,255,.7)}
+.mode-card[aria-pressed="true"]::before{background:linear-gradient(155deg,rgba(255,255,255,.7),rgba(165,180,252,.2) 40%,rgba(255,255,255,.05))}
+
+/* Upload */
+.file-badge-box{width:72px;height:72px;border-radius:22px;animation:breathe 3.2s ease-in-out infinite}
+@keyframes breathe{50%{box-shadow:inset 0 1px 1px var(--color-glass-rim),0 0 34px rgba(var(--violet),.65)}}
+.upload-trigger:active .file-badge-box{transform:scale(.94)}
+.upload-meter-box{border-radius:20px}
+
+/* One orchestrated moment: each step settles in, its cards follow */
+main>section:not([hidden]){animation:settle .6s var(--ease-out) both}
+main>section:not([hidden])>*{animation:settle .7s var(--ease-out) both}
+main>section:not([hidden])>:nth-child(2){animation-delay:.07s}
+main>section:not([hidden])>:nth-child(3){animation-delay:.14s}
+main>section:not([hidden])>:nth-child(4){animation-delay:.21s}
+@keyframes settle{from{opacity:0;transform:translateY(18px) scale(.98);filter:blur(10px)}}
+.pop{animation:pop .45s var(--ease-spring)}
+@keyframes pop{35%{transform:scale(1.22)}}
+
+/* Receipt prints out of the slot */
+.receipt-card{border-radius:22px 22px 6px 6px;box-shadow:0 40px 80px -20px rgba(var(--violet),.55),0 20px 50px -15px #000;
+  background:linear-gradient(180deg,#fff,#ecebf6)}
+#step-6 .receipt-card{animation:print 1.3s .25s var(--ease-out) both}
+@keyframes print{from{clip-path:inset(0 0 100% 0);transform:translateY(-26px)}to{clip-path:inset(0);transform:none}}
+.alert-box{box-shadow:inset 0 1px 0 rgba(255,255,255,.2),0 0 40px -10px rgba(248,113,113,.55)}
+
+@media (prefers-reduced-motion:reduce){.ambient-glow-ring::before,.glow-pill-btn-inner::after,.file-badge-box,.receipt-card,main>section,main>section>*{animation:none!important}}
+
+  </style>
+</head>
+<body>
+  <div class="kiosk-shell">
+    <div aria-hidden="true" class="dot-grid-bg"></div>
+    <div aria-hidden="true" class="ambient-glow-ring"></div>
+
+    <div class="kiosk-column">
+      <header>
+        <div class="liquid-glass-pill">
+          <button type="button" class="brand-btn" id="reset-btn" aria-label="Reset KioskPrint">
+            <span class="prismatic-ring" aria-hidden="true">
+              <span class="prismatic-ring-inner">
+                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect width="12" height="8" x="6" y="14"/></svg>
+              </span>
+            </span>
+            <span style="font-weight:600;letter-spacing:-0.01em;">KioskPrint</span>
+          </button>
+
+          <div style="display:flex;align-items:center;gap:var(--space-xs);">
+            <span role="status" class="subtext" style="color:var(--color-ink-2);font-size:0.75rem;">Ready</span>
+            <span class="step-badge num" id="step-badge">1/6</span>
+          </div>
+        </div>
+        <div class="progress-track" aria-hidden="true">
+          <div class="glow-progress-fill" id="top-progress" style="transform:scaleX(0.1667);"></div>
+        </div>
+      </header>
+
+      <main>
+        <div id="error-box" class="liquid-glass alert-box" role="alert" hidden>
+          <span id="error-text"></span>
+          <button type="button" class="glass-pill-secondary circle-btn" id="dismiss-error" aria-label="Dismiss error">×</button>
+        </div>
+
+        <!-- Step 1: Welcome -->
+        <section id="step-1">
+          <div class="liquid-glass">
+            <h1>Print from your phone.</h1>
+            <p class="muted" style="margin-top:var(--space-sm);">Upload a PDF or photo, pay by UPI, and collect your pages automatically.</p>
+            <dl class="ledger">
+              <div class="ledger-row"><dt>Black and white</dt><dd class="num">₹2.00 / page</dd></div>
+              <div class="ledger-row"><dt>Colour</dt><dd class="num">₹10.00 / page</dd></div>
+              <div class="ledger-row"><dt>Supported files</dt><dd class="num">PDF, JPG, PNG up to 20 MB</dd></div>
+              <div class="ledger-row"><dt>Privacy</dt><dd style="color:var(--color-ink-2);">Deleted right after printing</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <!-- Step 2: Upload -->
+        <section id="step-2" hidden>
+          <div style="padding:0 var(--space-2xs) var(--space-sm);">
+            <h2>Upload your file</h2>
+            <p class="subtext" style="margin-top:var(--space-2xs);">Pick a PDF or image from Files, Gallery, or Camera.</p>
+          </div>
+          <input id="file-input" type="file" accept="application/pdf,image/*" hidden />
+          <div class="liquid-glass">
+            <button type="button" class="upload-trigger" id="upload-btn">
+              <span class="file-badge-box">
+                <svg aria-hidden="true" width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+                <span class="file-ext-chip" id="file-ext">FILE</span>
+              </span>
+              <span style="min-width:0;flex:1;">
+                <span id="file-title" style="display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Choose PDF or photo</span>
+                <span id="file-meta" class="subtext num" style="display:block;margin-top:var(--space-2xs);">Max 20 MB, 50 pages</span>
+              </span>
+            </button>
+            <div class="upload-meter-box" id="upload-meter" hidden>
+              <div style="display:flex;justify-content:space-between;font-size:0.75rem;margin-bottom:var(--space-xs);">
+                <span id="upload-status-text">Ready to configure</span>
+                <span class="num" id="upload-pct">100%</span>
+              </div>
+              <div style="height:6px;border-radius:9999px;background:var(--color-rule);overflow:hidden;">
+                <div class="glow-progress-fill" id="upload-bar" style="transform:scaleX(1);"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 3: Options -->
+        <section id="step-3" hidden>
+          <div style="padding:0 var(--space-2xs) var(--space-sm);">
+            <h2>Print options</h2>
+            <p class="subtext" id="opt-file-label" style="margin-top:var(--space-2xs);"></p>
+          </div>
+          <div class="liquid-glass stepper-row">
+            <div>
+              <p style="font-weight:600;">Copies</p>
+              <p class="subtext">Tap to adjust</p>
+            </div>
+            <div style="display:flex;align-items:center;gap:var(--space-sm);">
+              <button type="button" class="glass-pill-secondary circle-btn" id="dec-copies" aria-label="Decrease copies">−</button>
+              <span class="apple-figure num" id="copies-val" style="min-width:2ch;text-align:center;">1</span>
+              <button type="button" class="glass-pill-secondary circle-btn" id="inc-copies" aria-label="Increase copies">+</button>
+            </div>
+          </div>
+
+          <div class="mode-grid" role="group" aria-label="Print mode" style="margin-top:var(--space-md);">
+            <button type="button" class="mode-card" id="mode-bw" aria-pressed="true">
+              <span style="display:block;font-weight:600;font-size:0.875rem;color:var(--color-ink);">Black &amp; white</span>
+              <span class="num" style="display:block;margin-top:var(--space-2xs);font-size:0.875rem;">₹2.00 / page</span>
+            </button>
+            <button type="button" class="mode-card" id="mode-color" aria-pressed="false">
+              <span style="display:block;font-weight:600;font-size:0.875rem;color:var(--color-ink);">Colour</span>
+              <span class="num" style="display:block;margin-top:var(--space-2xs);font-size:0.875rem;">₹10.00 / page</span>
+            </button>
+          </div>
+
+          <div class="liquid-glass" style="display:flex;align-items:baseline;justify-content:space-between;margin-top:var(--space-md);">
+            <span class="subtext num" id="calc-formula">1 page × 1 copy × ₹2.00</span>
+            <span class="apple-figure" id="live-total">₹2.00</span>
+          </div>
+        </section>
+
+        <!-- Step 4: Summary -->
+        <section id="step-4" hidden>
+          <div style="padding:0 var(--space-2xs) var(--space-sm);">
+            <h2>Order summary</h2>
+            <p class="subtext" style="margin-top:var(--space-2xs);">Printing starts only after server payment confirmation.</p>
+          </div>
+          <div class="liquid-glass">
+            <dl class="ledger" style="margin-top:0;">
+              <div class="ledger-row"><dt>File</dt><dd id="sum-file"></dd></div>
+              <div class="ledger-row"><dt>Pages</dt><dd class="num" id="sum-pages"></dd></div>
+              <div class="ledger-row"><dt>Copies</dt><dd class="num" id="sum-copies"></dd></div>
+              <div class="ledger-row"><dt>Mode</dt><dd id="sum-mode"></dd></div>
+              <div class="ledger-row"><dt style="font-weight:600;color:var(--color-ink);">Total payable</dt><dd class="apple-figure" id="sum-total"></dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <!-- Step 5: Pay -->
+        <section id="step-5" hidden>
+          <div style="padding:0 var(--space-2xs) var(--space-sm);">
+            <h2 id="pay-heading">Pay ₹2.00</h2>
+            <p class="subtext" style="margin-top:var(--space-2xs);">Open your UPI app to pay, then return to this page.</p>
+          </div>
+          <a id="upi-deep-link" href="upi://pay?pa=mramithaldukar@naviaxis&pn=KioskPrint&am=2.00&cu=INR" class="glow-pill-btn">
+            <span class="glow-pill-btn-inner" id="upi-btn-label">Pay ₹2.00 with UPI app</span>
+          </a>
+          <div class="liquid-glass" style="margin-top:var(--space-md);display:flex;align-items:center;justify-content:space-between;gap:var(--space-sm);">
+            <div>
+              <p class="subtext" style="font-size:0.75rem;">Payee address</p>
+              <p style="font-weight:600;" id="upi-vpa-display">mramithaldukar@naviaxis</p>
+            </div>
+            <button type="button" class="glass-pill-secondary" id="copy-upi-btn" style="min-height:44px;">Copy</button>
+          </div>
+          <div class="liquid-glass" style="margin-top:var(--space-md);">
+            <p style="font-weight:600;font-size:0.875rem;">Local HTML preview</p>
+            <p class="subtext" style="margin-top:var(--space-2xs);">Run the Next.js server (npm run start) for live payment verification, printing, and automatic file deletion.</p>
+            <button type="button" class="glass-pill-secondary" id="preview-done-btn" style="width:100%;margin-top:var(--space-sm);">Preview print completion</button>
+          </div>
+        </section>
+
+        <!-- Step 6: Done -->
+        <section id="step-6" hidden>
+          <div style="padding:0 var(--space-2xs) var(--space-sm);">
+            <h2>Pages printed</h2>
+            <p class="subtext" style="margin-top:var(--space-2xs);">Collect your pages from the tray. Uploaded file deleted.</p>
+          </div>
+          <div class="receipt-card">
+            <p style="text-align:center;font-weight:700;">Campus Print Kiosk</p>
+            <p class="receipt-muted" style="text-align:center;" id="rcpt-order">Order #LOCAL</p>
+            <hr class="receipt-hr" />
+            <div style="display:flex;justify-content:space-between;gap:var(--space-sm);">
+              <span id="rcpt-item">1 × document.pdf</span>
+              <span class="num" id="rcpt-total">₹2.00</span>
+            </div>
+            <hr class="receipt-hr" />
+            <p class="receipt-muted" style="text-align:center;">Thank you</p>
+          </div>
+        </section>
+      </main>
+
+      <footer>
+        <div id="footer-1">
+          <button type="button" class="glow-pill-btn" id="start-btn">
+            <span class="glow-pill-btn-inner">Start print job</span>
+          </button>
+        </div>
+        <div id="footer-2" class="btn-row" hidden>
+          <button type="button" class="glass-pill-secondary" data-back="1">Back</button>
+          <button type="button" class="glow-pill-btn" id="to-options-btn" disabled style="flex:1;">
+            <span class="glow-pill-btn-inner">Choose options</span>
+          </button>
+        </div>
+        <div id="footer-3" class="btn-row" hidden>
+          <button type="button" class="glass-pill-secondary" data-back="2">Back</button>
+          <button type="button" class="glow-pill-btn" id="to-summary-btn" style="flex:1;">
+            <span class="glow-pill-btn-inner" id="to-summary-label">Continue (₹2.00)</span>
+          </button>
+        </div>
+        <div id="footer-4" class="btn-row" hidden>
+          <button type="button" class="glass-pill-secondary" data-back="3">Back</button>
+          <button type="button" class="glow-pill-btn" id="to-pay-btn" style="flex:1;">
+            <span class="glow-pill-btn-inner" id="to-pay-label">Pay ₹2.00</span>
+          </button>
+        </div>
+        <div id="footer-5" hidden>
+          <button type="button" class="glass-pill-secondary" data-back="4" style="width:100%;">Change options</button>
+        </div>
+        <div id="footer-6" hidden>
+          <button type="button" class="glow-pill-btn" id="restart-btn">
+            <span class="glow-pill-btn-inner">Print another file</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const UPI_VPA = "mramithaldukar@naviaxis";
+      const PAYEE_NAME = "KioskPrint";
+      const state = { step: 1, fileName: "", pages: 1, copies: 1, color: false };
+
+      const $ = (id) => document.getElementById(id);
+      const formatRs = (paise) => "₹" + (paise / 100).toFixed(2);
+      const calcTotalPaise = () => state.pages * state.copies * (state.color ? 1000 : 200);
+
+      function go(nextStep) {
+        state.step = nextStep;
+        for (let s = 1; s <= 6; s++) {
+          $("step-" + s).hidden = s !== nextStep;
+          $("footer-" + s).hidden = s !== nextStep;
+        }
+        $("step-badge").textContent = nextStep + "/6";
+        $("top-progress").style.transform = "scaleX(" + (nextStep / 6) + ")";
+        updateComputed();
+      }
+
+      function showError(msg) {
+        $("error-text").textContent = msg;
+        $("error-box").hidden = false;
+      }
+
+      function updateComputed() {
+        const total = calcTotalPaise();
+        const rate = state.color ? 1000 : 200;
+        $("copies-val").textContent = String(state.copies);
+        $("dec-copies").disabled = state.copies <= 1;
+        $("inc-copies").disabled = state.copies >= 25;
+        $("mode-bw").setAttribute("aria-pressed", String(!state.color));
+        $("mode-color").setAttribute("aria-pressed", String(state.color));
+        $("calc-formula").textContent = state.pages + (state.pages === 1 ? " page" : " pages") + " × " + state.copies + (state.copies === 1 ? " copy" : " copies") + " × " + formatRs(rate);
+        $("live-total").textContent = formatRs(total);
+        $("to-summary-label").textContent = "Continue (" + formatRs(total) + ")";
+        $("to-pay-label").textContent = "Pay " + formatRs(total);
+        $("sum-file").textContent = state.fileName || "document.pdf";
+        $("sum-pages").textContent = String(state.pages);
+        $("sum-copies").textContent = String(state.copies);
+        $("sum-mode").textContent = state.color ? "Colour" : "Black & white";
+        $("sum-total").textContent = formatRs(total);
+        $("pay-heading").textContent = "Pay " + formatRs(total);
+        $("upi-btn-label").textContent = "Pay " + formatRs(total) + " with UPI app";
+        $("upi-vpa-display").textContent = UPI_VPA;
+        const params = new URLSearchParams({ pa: UPI_VPA, pn: PAYEE_NAME, am: (total / 100).toFixed(2), tn: "Print job", cu: "INR" });
+        $("upi-deep-link").href = "upi://pay?" + params.toString();
+        $("rcpt-item").textContent = state.copies + " × " + (state.fileName || "document.pdf");
+        $("rcpt-total").textContent = formatRs(total);
+      }
+
+      $("dismiss-error").addEventListener("click", () => { $("error-box").hidden = true; });
+      $("start-btn").addEventListener("click", () => go(2));
+      $("reset-btn").addEventListener("click", () => { state.fileName = ""; state.pages = 1; state.copies = 1; state.color = false; $("upload-meter").hidden = true; $("to-options-btn").disabled = true; go(1); });
+      $("restart-btn").addEventListener("click", () => $("reset-btn").click());
+      document.querySelectorAll("[data-back]").forEach((btn) => btn.addEventListener("click", () => go(Number(btn.getAttribute("data-back")))));
+
+      $("upload-btn").addEventListener("click", () => $("file-input").click());
+      $("file-input").addEventListener("change", (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const okType = file.type === "application/pdf" || file.type.startsWith("image/");
+        if (!okType) {
+          showError("Only PDF, JPG, and PNG files are supported.");
+          return;
+        }
+        $("error-box").hidden = true;
+        state.fileName = file.name;
+        state.pages = 1;
+        $("file-ext").textContent = file.type === "application/pdf" ? "PDF" : "IMG";
+        $("file-title").textContent = file.name;
+        $("file-meta").textContent = (file.size / 1024).toFixed(1) + " KB selected";
+        $("opt-file-label").textContent = file.name;
+        $("upload-meter").hidden = false;
+        $("to-options-btn").disabled = false;
+        updateComputed();
+      });
+
+      $("to-options-btn").addEventListener("click", () => go(3));
+      $("dec-copies").addEventListener("click", () => { if (state.copies > 1) { state.copies--; updateComputed(); } });
+      $("inc-copies").addEventListener("click", () => { if (state.copies < 25) { state.copies++; updateComputed(); } });
+      $("mode-bw").addEventListener("click", () => { state.color = false; updateComputed(); });
+      $("mode-color").addEventListener("click", () => { state.color = true; updateComputed(); });
+      $("to-summary-btn").addEventListener("click", () => go(4));
+      $("to-pay-btn").addEventListener("click", () => go(5));
+      $("copy-upi-btn").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(UPI_VPA);
+          $("copy-upi-btn").textContent = "Copied";
+          setTimeout(() => { $("copy-upi-btn").textContent = "Copy"; }, 1800);
+        } catch {
+          showError("Copy manually in your UPI app: " + UPI_VPA);
+        }
+      });
+      $("preview-done-btn").addEventListener("click", () => go(6));
+      updateComputed();
+    })();
+  </script>
+  <script>
+(function(){
+  var sel='.liquid-glass,.liquid-glass-pill';
+  document.addEventListener('pointermove',function(e){
+    var g=e.target.closest&&e.target.closest(sel); if(!g) return;
+    var r=g.getBoundingClientRect();
+    g.style.setProperty('--mx',(e.clientX-r.left)+'px');
+    g.style.setProperty('--my',(e.clientY-r.top)+'px');
+  },{passive:true});
+  ['copies-val','live-total'].forEach(function(id){
+    var el=document.getElementById(id); if(!el) return;
+    new MutationObserver(function(){el.classList.remove('pop');void el.offsetWidth;el.classList.add('pop');})
+      .observe(el,{childList:true,characterData:true,subtree:true});
+  });
+})();
+  </script>
+</body>
+</html>
