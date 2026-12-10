@@ -9,6 +9,7 @@ import {
   validateAndPreparePdf,
   writeJobPdf,
 } from "@/lib/files";
+import { syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 
 export const runtime = "nodejs";
 
@@ -57,6 +58,8 @@ export async function POST(req: Request) {
       pages: prepared.pages,
       expiresAt,
     });
+
+    await syncJobToNetlifyBlobs(job);
 
     return NextResponse.json({ job: toPublicJob(job) }, { status: 201 });
   } catch (err) {

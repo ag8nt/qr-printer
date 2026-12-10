@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
-import { getDb, getJobById, toPublicJob } from "@/lib/db";
+import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import { hydrateJobIntoSqlite } from "@/lib/netlify-blobs-sync";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -13,7 +14,7 @@ export async function GET(
   const db = getDb();
   await sweepExpiredJobs(db);
 
-  const job = getJobById(db, id);
+  const job = await hydrateJobIntoSqlite(db, id);
   if (!job) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }

@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
-import { getConfig } from "@/lib/config";
+import { getConfig, isServerlessRuntime } from "@/lib/config";
 import { getDb, getJobById, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 
 export const runtime = "nodejs";
@@ -30,12 +31,12 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "jobId is required." }, { status: 400 });
   }
 
-  const job = getJobById(db, body.jobId);
+  const job = await hydrateJobIntoSqlite(db, body.jobId);
   if (!job) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
 
-  const { outcome } = processVerifiedConfirmation(
+  const { outcome, printPromise } = processVerifiedConfirmation(
     db,
     {
       providerRef: job.id,
@@ -46,9 +47,15 @@ export async function POST(req: Request) {
   );
 
   if (outcome.status === "paid" || outcome.status === "duplicate") {
-    return NextResponse.json({ job: toPublicJob(outcome.job) });
+    if (isServerlessRuntime() && printPromise) {
+      await printPromise;
+    }
+    const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
+    await syncJobToNetlifyBlobs(latestJob);
+    return NextResponse.json({ job: toPublicJob(latestJob) });
   }
   if (outcome.status === "late_refund") {
+    await syncJobToNetlifyBlobs(outcome.job);
     return NextResponse.json(
       { error: outcome.job.error_message, job: toPublicJob(outcome.job) },
       { status: 410 },

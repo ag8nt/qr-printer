@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
-import { getConfig } from "@/lib/config";
-import { getDb } from "@/lib/db";
+import { getConfig, isServerlessRuntime } from "@/lib/config";
+import { getDb, getJobById } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import { hydrateJobByRefIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 import { getPaymentProvider } from "@/lib/payments";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 
@@ -20,14 +21,23 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Invalid payment signature." }, { status: 401 });
   }
 
-  const { outcome } = processVerifiedConfirmation(db, verified, { config });
+  await hydrateJobByRefIntoSqlite(db, verified.providerRef);
+
+  const { outcome, printPromise } = processVerifiedConfirmation(db, verified, { config });
 
   switch (outcome.status) {
-    case "paid":
-      return NextResponse.json({ ok: true, state: outcome.job.state });
+    case "paid": {
+      if (isServerlessRuntime() && printPromise) {
+        await printPromise;
+      }
+      const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
+      await syncJobToNetlifyBlobs(latestJob);
+      return NextResponse.json({ ok: true, state: latestJob.state });
+    }
     case "duplicate":
       return NextResponse.json({ ok: true, duplicate: true, state: outcome.job.state });
     case "late_refund":
+      await syncJobToNetlifyBlobs(outcome.job);
       return NextResponse.json(
         { ok: true, lateRefund: true, state: outcome.job.state },
         { status: 202 },

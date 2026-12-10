@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
-import { getDb, getJobById, setJobAwaitingPayment, toPublicJob } from "@/lib/db";
+import { getDb, setJobAwaitingPayment, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 import { getPaymentProvider } from "@/lib/payments";
 import { checkPrinterHealth } from "@/lib/printer";
 
@@ -16,7 +17,7 @@ export async function POST(
   const db = getDb();
   await sweepExpiredJobs(db);
 
-  const existing = getJobById(db, id);
+  const existing = await hydrateJobIntoSqlite(db, id);
   if (!existing) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
@@ -74,6 +75,8 @@ export async function POST(
         { status: 409 },
       );
     }
+
+    await syncJobToNetlifyBlobs(updated);
 
     return NextResponse.json({ job: toPublicJob(updated) });
   } catch (err) {

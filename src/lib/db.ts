@@ -326,3 +326,32 @@ export function flagLatePaymentRefund(
      WHERE id = ? AND state = 'EXPIRED'`,
   ).run(paymentId, now, id);
 }
+
+export function upsertJobRecord(db: DatabaseSync, job: PrintJob): void {
+  db.prepare(
+    `INSERT OR REPLACE INTO jobs (
+      id, original_name, mime_type, file_path, pages, copies, color,
+      amount_paise, state, provider, provider_ref, provider_payment_id,
+      upi_link, qr_payload, error_message, expires_at, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    job.id,
+    job.original_name,
+    job.mime_type,
+    job.file_path,
+    job.pages,
+    job.copies,
+    job.color,
+    job.amount_paise,
+    job.state,
+    job.provider,
+    job.provider_ref,
+    job.provider_payment_id,
+    job.upi_link,
+    job.qr_payload,
+    job.error_message,
+    job.expires_at,
+    job.created_at,
+    job.updated_at,
+  );
+}

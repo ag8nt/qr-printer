@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { getConfig } from "@/lib/config";
-import { getDb, getJobById, getJobByPaymentRef, toPublicJob } from "@/lib/db";
+import { getConfig, isServerlessRuntime } from "@/lib/config";
+import { getDb, getJobById, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import {
+  hydrateJobByRefIntoSqlite,
+  hydrateJobIntoSqlite,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 import { verifyRazorpayCheckoutSignature } from "@/lib/payments/razorpay-provider";
 
@@ -59,9 +64,9 @@ export async function POST(req: Request) {
   }
 
   // Bind strictly to the job associated with this Razorpay order_id (prevents cross-job replay).
-  const job = getJobByPaymentRef(db, orderId);
+  const job = await hydrateJobByRefIntoSqlite(db, orderId);
   if (jobId) {
-    const requestedJob = getJobById(db, jobId);
+    const requestedJob = await hydrateJobIntoSqlite(db, jobId);
     if (!requestedJob || requestedJob.provider_ref !== orderId) {
       return NextResponse.json(
         { error: "Order does not match this print job." },
@@ -74,7 +79,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, verified: true });
   }
 
-  const { outcome } = processVerifiedConfirmation(
+  const { outcome, printPromise } = processVerifiedConfirmation(
     db,
     {
       providerRef: orderId,
@@ -86,13 +91,20 @@ export async function POST(req: Request) {
 
   switch (outcome.status) {
     case "paid":
-    case "duplicate":
+    case "duplicate": {
+      if (isServerlessRuntime() && printPromise) {
+        await printPromise;
+      }
+      const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
+      await syncJobToNetlifyBlobs(latestJob);
       return NextResponse.json({
         ok: true,
         verified: true,
-        job: toPublicJob(outcome.job),
+        job: toPublicJob(latestJob),
       });
+    }
     case "late_refund":
+      await syncJobToNetlifyBlobs(outcome.job);
       return NextResponse.json(
         {
           error: outcome.job.error_message || "Job expired before payment settled.",

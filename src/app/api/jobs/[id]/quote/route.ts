@@ -3,11 +3,11 @@ import { getConfig } from "@/lib/config";
 import {
   calculateQuotePaise,
   getDb,
-  getJobById,
   toPublicJob,
   updateJobQuote,
 } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
+import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 
 export const runtime = "nodejs";
 
@@ -36,7 +36,7 @@ export async function POST(
     );
   }
 
-  const existing = getJobById(db, id);
+  const existing = await hydrateJobIntoSqlite(db, id);
   if (!existing) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
@@ -55,6 +55,8 @@ export async function POST(
       { status: 409 },
     );
   }
+
+  await syncJobToNetlifyBlobs(updated);
 
   return NextResponse.json({
     job: toPublicJob(updated),

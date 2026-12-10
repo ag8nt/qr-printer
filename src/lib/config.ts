@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 
 export type PrinterDriver = "test" | "sumatra" | "lp";
@@ -39,9 +40,18 @@ function parsePositiveInt(value: string | undefined, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+export function isServerlessRuntime(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return Boolean(
+    env.NETLIFY || env.AWS_LAMBDA_FUNCTION_NAME || env.LAMBDA_TASK_ROOT,
+  );
+}
+
 export function getConfig(
   env: Record<string, string | undefined> = process.env,
 ): KioskConfig {
+  const serverless = isServerlessRuntime(env);
   const demoMode = env.DEMO_MODE === "true";
   const requestedProvider = (
     env.PAYMENT_PROVIDER ?? (demoMode ? "mock" : "razorpay")
@@ -59,14 +69,22 @@ export function getConfig(
   const printerDriver: PrinterDriver =
     requestedDriver === "sumatra" || requestedDriver === "lp" ? requestedDriver : "test";
 
-  const dataDir = path.resolve(env.KIOSK_DATA_DIR || path.join(process.cwd(), ".kiosk-data"));
+  const defaultDataDir = serverless
+    ? path.join(/*turbopackIgnore: true*/ os.tmpdir(), "kiosk-data")
+    : path.join(/*turbopackIgnore: true*/ process.cwd(), ".kiosk-data");
+  const dataDir = path.resolve(
+    /*turbopackIgnore: true*/ env.KIOSK_DATA_DIR || defaultDataDir,
+  );
 
   return {
     demoMode,
     paymentProvider,
     pricingBwPaise: parsePositiveInt(env.PRICING_BW_PAISE, 200),
     pricingColorPaise: parsePositiveInt(env.PRICING_COLOR_PAISE, 1000),
-    maxFileBytes: parsePositiveInt(env.MAX_FILE_BYTES, 20 * 1024 * 1024),
+    maxFileBytes: parsePositiveInt(
+      env.MAX_FILE_BYTES,
+      serverless ? 4 * 1024 * 1024 : 20 * 1024 * 1024,
+    ),
     maxPages: parsePositiveInt(env.MAX_PAGES, 50),
     maxCopies: parsePositiveInt(env.MAX_COPIES, 25),
     jobTtlMs: parsePositiveInt(env.JOB_TTL_MS, 10 * 60 * 1000),
