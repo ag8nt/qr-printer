@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { getStore } from "@netlify/blobs";
 import type { KioskConfig } from "./config";
 import {
   getJobById,
@@ -15,6 +14,7 @@ import {
   deletePdfFromNetlifyBlobs,
   hydrateJobIntoSqlite,
   isNetlifyBlobsEnabled,
+  openNetlifyBlobStore,
   readPdfFromNetlifyBlobs,
   syncJobToNetlifyBlobs,
 } from "./netlify-blobs-sync";
@@ -76,7 +76,7 @@ function defaultStationState(config: KioskConfig): StationState {
 }
 
 function getStationStore() {
-  return getStore({ name: STATION_STORE, consistency: "strong" });
+  return openNetlifyBlobStore(STATION_STORE);
 }
 
 function localStationFile(config: KioskConfig): string {

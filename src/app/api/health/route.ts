@@ -7,10 +7,18 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET() {
+  const t0 = Date.now();
   const config = getConfig();
   ensureExpirySweeper();
   await sweepExpiredJobs();
+  const t1 = Date.now();
   const printer = await getEffectivePrinterHealth(config);
+  console.log("[kiosk-health]", {
+    sweepMs: t1 - t0,
+    printerMs: Date.now() - t1,
+    driver: printer.driver,
+    online: printer.online,
+  });
 
   return NextResponse.json({
     demoMode: config.demoMode,

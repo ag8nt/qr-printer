@@ -5,13 +5,59 @@ import { getStore } from "@netlify/blobs";
 import { getJobById, getJobByPaymentRef, upsertJobRecord, type PrintJob } from "./db";
 
 const STORE_NAME = "kiosk-jobs-v1";
+let loggedContextOnce = false;
 
 export function isNetlifyBlobsEnabled(): boolean {
   return Boolean(process.env.NETLIFY_BLOBS_CONTEXT || process.env.NETLIFY === "true");
 }
 
+async function blobsFetchWithTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+): Promise<Response> {
+  const start = Date.now();
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const safeTarget = (() => {
+    try {
+      const u = new URL(rawUrl);
+      return `${u.host}${u.pathname}`;
+    } catch {
+      return "unknown-url";
+    }
+  })();
+
+  const signal = init?.signal ?? AbortSignal.timeout(4000);
+  try {
+    const res = await fetch(input, { ...init, signal });
+    if (!res.ok && res.status !== 404) {
+      console.warn(`[kiosk-blobs] ${init?.method ?? "GET"} ${safeTarget} -> ${res.status} (${Date.now() - start}ms)`);
+    }
+    return res;
+  } catch (err) {
+    console.error(`[kiosk-blobs] ${init?.method ?? "GET"} ${safeTarget} error (${Date.now() - start}ms):`, err);
+    throw err;
+  }
+}
+
+export function openNetlifyBlobStore(name: string) {
+  if (!loggedContextOnce) {
+    loggedContextOnce = true;
+    const g = globalThis as Record<string, unknown>;
+    console.log("[kiosk-blobs-ctx]", {
+      hasEnvCtx: Boolean(process.env.NETLIFY_BLOBS_CONTEXT),
+      hasGlobalCtx: Boolean(g.netlifyBlobsContext),
+      netlify: process.env.NETLIFY ?? null,
+    });
+  }
+  return getStore({
+    name,
+    consistency: "strong",
+    fetch: blobsFetchWithTimeout,
+  });
+}
+
 function getJobsStore() {
-  return getStore({ name: STORE_NAME, consistency: "strong" });
+  return openNetlifyBlobStore(STORE_NAME);
 }
 
 async function ensureLocalFileIfPresent(job: PrintJob): Promise<void> {
