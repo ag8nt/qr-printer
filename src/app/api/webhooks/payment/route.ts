@@ -2,9 +2,17 @@ import { NextResponse } from "next/server";
 import { getConfig, isServerlessRuntime } from "@/lib/config";
 import { getDb, getJobById } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
-import { hydrateJobByRefIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import {
+  deletePdfFromNetlifyBlobs,
+  hydrateJobByRefIntoSqlite,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 import { getPaymentProvider } from "@/lib/payments";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
+import {
+  enqueueRemoteQueueJob,
+  getEffectivePrinterHealth,
+} from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
@@ -22,13 +30,21 @@ export async function POST(req: Request) {
   }
 
   await hydrateJobByRefIntoSqlite(db, verified.providerRef);
+  const printer = await getEffectivePrinterHealth(config);
+  const remoteStation = printer.driver === "remote";
 
-  const { outcome, printPromise } = processVerifiedConfirmation(db, verified, { config });
+  const { outcome, printPromise } = processVerifiedConfirmation(db, verified, {
+    config,
+    skipLocalExecution: remoteStation,
+  });
 
   switch (outcome.status) {
     case "paid": {
-      if (isServerlessRuntime() && printPromise) {
+      if (remoteStation) {
+        await enqueueRemoteQueueJob(outcome.job);
+      } else if (isServerlessRuntime() && printPromise) {
         await printPromise;
+        await deletePdfFromNetlifyBlobs(outcome.job.id);
       }
       const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
       await syncJobToNetlifyBlobs(latestJob);

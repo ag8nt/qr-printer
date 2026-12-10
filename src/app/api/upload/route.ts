@@ -9,7 +9,10 @@ import {
   validateAndPreparePdf,
   writeJobPdf,
 } from "@/lib/files";
-import { syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import {
+  savePdfToNetlifyBlobs,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 
 export const runtime = "nodejs";
 
@@ -48,6 +51,7 @@ export async function POST(req: Request) {
 
     const jobId = crypto.randomUUID();
     const filePath = await writeJobPdf(config.uploadDir, jobId, prepared.pdfBytes);
+    await savePdfToNetlifyBlobs(jobId, prepared.pdfBytes);
     const expiresAt = new Date(Date.now() + config.jobTtlMs).toISOString();
 
     const job = insertUploadedJob(db, {

@@ -138,7 +138,10 @@ function ExpiryCountdown({ expiresAt }: { expiresAt: string }) {
   );
 }
 
-function buildStatusSteps(job: PublicJobView | null): AgentStep[] {
+function buildStatusSteps(
+  job: PublicJobView | null,
+  queuePosition: number | null,
+): AgentStep[] {
   const state: JobState | undefined = job?.state;
   const paidDone =
     state === "PAID" ||
@@ -148,6 +151,25 @@ function buildStatusSteps(job: PublicJobView | null): AgentStep[] {
   const printDone = state === "DONE";
   const printError = state === "FAILED_REFUND";
   const printingNow = state === "PAID" || state === "PRINTING";
+
+  const printLabel = printError
+    ? "Printer error flagged for refund"
+    : printDone
+      ? `Printed ${job?.pages ?? 0} × ${job?.copies ?? 1} ${job?.color ? "colour" : "B&W"}`
+      : state === "PAID" && queuePosition && queuePosition > 1
+        ? `Queued for printer (#${queuePosition} in line)`
+        : "Sending document to printer";
+
+  const printDetail =
+    state === "PRINTING"
+      ? ["Spooling PDF to active printer"]
+      : state === "PAID"
+        ? [
+            queuePosition && queuePosition > 1
+              ? `Waiting behind ${queuePosition - 1} ${queuePosition - 1 === 1 ? "job" : "jobs"}`
+              : "Next up in print queue",
+          ]
+        : undefined;
 
   return [
     {
@@ -160,11 +182,7 @@ function buildStatusSteps(job: PublicJobView | null): AgentStep[] {
     },
     {
       id: "print",
-      label: printError
-        ? "Printer error flagged for refund"
-        : printDone
-          ? `Printed ${job?.pages ?? 0} × ${job?.copies ?? 1} ${job?.color ? "colour" : "B&W"}`
-          : "Sending document to printer",
+      label: printLabel,
       status: printError
         ? "error"
         : printDone
@@ -172,13 +190,13 @@ function buildStatusSteps(job: PublicJobView | null): AgentStep[] {
           : printingNow
             ? "running"
             : "pending",
-      detail: printingNow ? ["Spooling PDF to print queue"] : undefined,
+      detail: printDetail,
     },
     {
       id: "cleanup",
       label: "Uploaded file deleted",
       status: job?.fileDeleted ? "done" : "pending",
-      detail: job?.fileDeleted ? ["Document removed from server disk"] : undefined,
+      detail: job?.fileDeleted ? ["Document removed from server"] : undefined,
     },
   ];
 }
@@ -199,6 +217,7 @@ export default function KioskApp() {
   const [copiedVpa, setCopiedVpa] = useState<boolean>(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [showOptionsPreview, setShowOptionsPreview] = useState<boolean>(false);
+  const [queuePosition, setQueuePosition] = useState<number | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -265,9 +284,13 @@ export default function KioskApp() {
           cache: "no-store",
         });
         if (!res.ok || !active) return;
-        const data = (await res.json()) as { job: PublicJobView };
+        const data = (await res.json()) as {
+          job: PublicJobView;
+          queuePosition?: number | null;
+        };
         if (!active) return;
         setJob(data.job);
+        setQueuePosition(data.queuePosition ?? null);
         if (
           data.job.state === "PAID" ||
           data.job.state === "PRINTING" ||
@@ -554,13 +577,17 @@ export default function KioskApp() {
     setError(null);
     setShowQrFallback(true);
     setCopiedVpa(false);
+    setQueuePosition(null);
     setStep(1);
     void loadHealth();
   };
 
   const ratePerPagePaise = color ? health.pricingColorPaise : health.pricingBwPaise;
   const maxMb = Math.round(health.maxFileBytes / (1024 * 1024));
-  const statusSteps = useMemo(() => buildStatusSteps(job), [job]);
+  const statusSteps = useMemo(
+    () => buildStatusSteps(job, queuePosition),
+    [job, queuePosition],
+  );
 
   return (
     <MotionConfig reducedMotion="user">

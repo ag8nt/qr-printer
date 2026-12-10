@@ -1,7 +1,7 @@
 import os from "node:os";
 import path from "node:path";
 
-export type PrinterDriver = "test" | "sumatra" | "lp";
+export type PrinterDriver = "test" | "sumatra" | "lp" | "remote";
 export type PaymentProviderName = "mock" | "noxpay" | "youpi" | "razorpay";
 
 export interface KioskConfig {
@@ -30,6 +30,8 @@ export interface KioskConfig {
   printerDriver: PrinterDriver;
   printerName: string;
   sumatraPdfPath: string;
+  stationPin: string;
+  agentSecret: string;
   dataDir: string;
   uploadDir: string;
   dbPath: string;
@@ -67,7 +69,11 @@ export function getConfig(
 
   const requestedDriver = (env.PRINTER_DRIVER ?? "test").toLowerCase();
   const printerDriver: PrinterDriver =
-    requestedDriver === "sumatra" || requestedDriver === "lp" ? requestedDriver : "test";
+    requestedDriver === "sumatra" ||
+    requestedDriver === "lp" ||
+    requestedDriver === "remote"
+      ? requestedDriver
+      : "test";
 
   const defaultDataDir = serverless
     ? path.join(/*turbopackIgnore: true*/ os.tmpdir(), "kiosk-data")
@@ -105,6 +111,8 @@ export function getConfig(
     printerDriver,
     printerName: env.PRINTER_NAME || "Microsoft Print to PDF",
     sumatraPdfPath: env.SUMATRA_PDF_PATH || "C:\\Program Files\\SumatraPDF\\SumatraPDF.exe",
+    stationPin: env.KIOSK_STATION_PIN || "",
+    agentSecret: env.KIOSK_AGENT_SECRET || "",
     dataDir,
     uploadDir: path.join(dataDir, "uploads"),
     dbPath: env.KIOSK_DB_PATH || path.join(dataDir, "kiosk.db"),

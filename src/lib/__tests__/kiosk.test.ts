@@ -24,6 +24,20 @@ import {
   verifyRazorpayCheckoutSignature,
 } from "../payments/razorpay-provider";
 import { YoupiPaymentProvider } from "../payments/youpi-provider";
+import {
+  signStationSessionToken,
+  STATION_COOKIE_NAME,
+  verifyAgentBearer,
+  verifyStationPin,
+  verifyStationSessionCookie,
+} from "../station-auth";
+import {
+  claimNextPrintJob,
+  completeRemotePrintJob,
+  getEffectivePrinterHealth,
+  getJobQueuePosition,
+  saveStationState,
+} from "../station-store";
 
 // Minimal 1x1 valid PNG bytes
 const TINY_PNG = Buffer.from(
@@ -431,6 +445,138 @@ test("expiry sweep deletes files and flags late payments for manual refund", asy
     );
     assert.equal(late.outcome.status, "late_refund");
     assert.equal(getJobById(db, "exp-1")?.state, "FAILED_REFUND");
+    db.close();
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("station auth verifies PIN, signs session cookies, and validates Bearer token", () => {
+  const config = getConfig({
+    KIOSK_STATION_PIN: "test-pin-0000",
+    KIOSK_AGENT_SECRET: "agent-secret-token-xyz",
+  });
+
+  assert.equal(verifyStationPin("test-pin-0000", config), true);
+  assert.equal(verifyStationPin("wrongpin", config), false);
+
+  const token = signStationSessionToken(config);
+  assert.ok(token);
+  const authedReq = new Request("https://example.com/api/station/state", {
+    headers: { cookie: `${STATION_COOKIE_NAME}=${encodeURIComponent(token)}` },
+  });
+  assert.equal(verifyStationSessionCookie(authedReq, config), true);
+
+  const tamperedReq = new Request("https://example.com/api/station/state", {
+    headers: { cookie: `${STATION_COOKIE_NAME}=${encodeURIComponent(token + "x")}` },
+  });
+  assert.equal(verifyStationSessionCookie(tamperedReq, config), false);
+
+  const validBearer = new Request("https://example.com/api/station/poll", {
+    headers: { authorization: "Bearer agent-secret-token-xyz" },
+  });
+  const badBearer = new Request("https://example.com/api/station/poll", {
+    headers: { authorization: "Bearer nope" },
+  });
+  assert.equal(verifyAgentBearer(validBearer, config), true);
+  assert.equal(verifyAgentBearer(badBearer, config), false);
+});
+
+test("remote station FIFO queue serializes simultaneous payers and purges PDFs", async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "kiosk-remote-q-"));
+  try {
+    const db = createDatabase(":memory:");
+    const config = getConfig({
+      DEMO_MODE: "true",
+      PAYMENT_PROVIDER: "mock",
+      PRINTER_DRIVER: "remote",
+      PRINTER_NAME: "HP LaserJet Shop",
+      KIOSK_DATA_DIR: tmpDir,
+    });
+
+    // Offline initially before agent heartbeat
+    const offlineHealth = await getEffectivePrinterHealth(config);
+    assert.equal(offlineHealth.online, false);
+    assert.equal(offlineHealth.driver, "remote");
+
+    const pdfBytes = await makeSamplePdf(1);
+    const file1 = await writeJobPdf(config.uploadDir, "q-1", pdfBytes);
+    const file2 = await writeJobPdf(config.uploadDir, "q-2", pdfBytes);
+
+    for (const [id, filePath] of [
+      ["q-1", file1],
+      ["q-2", file2],
+    ] as const) {
+      insertUploadedJob(db, {
+        id,
+        originalName: `${id}.pdf`,
+        mimeType: "application/pdf",
+        filePath,
+        pages: 1,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      updateJobQuote(db, { id, copies: 1, color: false, amountPaise: 200 });
+      setJobAwaitingPayment(db, {
+        id,
+        provider: "mock",
+        providerRef: id,
+        upiLink: "upi://pay",
+        qrPayload: null,
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+      });
+      processVerifiedConfirmation(
+        db,
+        { providerRef: id, amountPaise: 200, paymentId: `pay_${id}` },
+        { config, skipLocalExecution: true },
+      );
+      await new Promise((r) => setTimeout(r, 15));
+    }
+
+    assert.equal(await getJobQueuePosition(db, "q-1"), 1);
+    assert.equal(await getJobQueuePosition(db, "q-2"), 2);
+
+    // First agent poll registers heartbeat, selects printer, and claims oldest job (q-1)
+    const claim1 = await claimNextPrintJob(db, config, {
+      hostname: "shop-pi",
+      platform: "linux",
+      agentDriver: "lp",
+      availablePrinters: ["HP LaserJet Shop", "Microsoft Print to PDF"],
+    });
+    assert.equal(claim1.job?.id, "q-1");
+    assert.equal(getJobById(db, "q-1")?.state, "PRINTING");
+
+    const onlineHealth = await getEffectivePrinterHealth(config);
+    assert.equal(onlineHealth.online, true);
+
+    // Second poll while q-1 is still printing must NOT claim q-2 yet (strict FIFO)
+    const blockedClaim = await claimNextPrintJob(db, config, {
+      hostname: "shop-pi",
+      platform: "linux",
+      agentDriver: "lp",
+    });
+    assert.equal(blockedClaim.job, null);
+
+    // Completing q-1 deletes file1 and unlocks q-2
+    const done1 = await completeRemotePrintJob(db, config, {
+      jobId: "q-1",
+      status: "DONE",
+    });
+    assert.equal(done1?.state, "DONE");
+    assert.equal(done1?.file_path, null);
+    await assert.rejects(() => fs.access(file1));
+
+    const claim2 = await claimNextPrintJob(db, config, {
+      hostname: "shop-pi",
+      platform: "linux",
+      agentDriver: "lp",
+    });
+    assert.equal(claim2.job?.id, "q-2");
+    await completeRemotePrintJob(db, config, { jobId: "q-2", status: "DONE" });
+    await assert.rejects(() => fs.access(file2));
+    assert.equal((await getEffectivePrinterHealth(config)).online, true);
+
+    // Save station state helper smoke check
+    await saveStationState(claim2.station, config);
     db.close();
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });

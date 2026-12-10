@@ -6,7 +6,7 @@ import { getJobById, getJobByPaymentRef, upsertJobRecord, type PrintJob } from "
 
 const STORE_NAME = "kiosk-jobs-v1";
 
-function isNetlifyBlobsEnabled(): boolean {
+export function isNetlifyBlobsEnabled(): boolean {
   return Boolean(process.env.NETLIFY_BLOBS_CONTEXT || process.env.NETLIFY === "true");
 }
 
@@ -83,5 +83,39 @@ export async function hydrateJobByRefIntoSqlite(
   } catch (err) {
     console.warn("[kiosk] Netlify Blobs ref hydrate failed:", err);
     return null;
+  }
+}
+
+export async function savePdfToNetlifyBlobs(
+  jobId: string,
+  pdfBytes: Uint8Array,
+): Promise<void> {
+  if (!isNetlifyBlobsEnabled()) return;
+  const store = getJobsStore();
+  const copy = new Uint8Array(pdfBytes.byteLength);
+  copy.set(pdfBytes);
+  await store.set(`pdf:${jobId}`, new Blob([copy.buffer], { type: "application/pdf" }));
+}
+
+export async function readPdfFromNetlifyBlobs(
+  jobId: string,
+): Promise<Uint8Array | null> {
+  if (!isNetlifyBlobsEnabled()) return null;
+  const store = getJobsStore();
+  const buf = (await store.get(`pdf:${jobId}`, {
+    type: "arrayBuffer",
+    consistency: "strong",
+  })) as ArrayBuffer | null;
+  if (!buf) return null;
+  return new Uint8Array(buf);
+}
+
+export async function deletePdfFromNetlifyBlobs(jobId: string): Promise<void> {
+  if (!isNetlifyBlobsEnabled()) return;
+  try {
+    const store = getJobsStore();
+    await store.delete(`pdf:${jobId}`);
+  } catch (err) {
+    console.warn("[kiosk] Netlify Blobs PDF delete failed:", err);
   }
 }

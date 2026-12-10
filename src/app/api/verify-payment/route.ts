@@ -3,12 +3,18 @@ import { getConfig, isServerlessRuntime } from "@/lib/config";
 import { getDb, getJobById, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import {
+  deletePdfFromNetlifyBlobs,
   hydrateJobByRefIntoSqlite,
   hydrateJobIntoSqlite,
   syncJobToNetlifyBlobs,
 } from "@/lib/netlify-blobs-sync";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 import { verifyRazorpayCheckoutSignature } from "@/lib/payments/razorpay-provider";
+import {
+  enqueueRemoteQueueJob,
+  getEffectivePrinterHealth,
+  getJobQueuePosition,
+} from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
@@ -79,6 +85,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, verified: true });
   }
 
+  const printer = await getEffectivePrinterHealth(config);
+  const remoteStation = printer.driver === "remote";
+
   const { outcome, printPromise } = processVerifiedConfirmation(
     db,
     {
@@ -86,21 +95,29 @@ export async function POST(req: Request) {
       amountPaise: job.amount_paise,
       paymentId,
     },
-    { config },
+    { config, skipLocalExecution: remoteStation },
   );
 
   switch (outcome.status) {
     case "paid":
     case "duplicate": {
-      if (isServerlessRuntime() && printPromise) {
+      if (remoteStation && outcome.status === "paid") {
+        await enqueueRemoteQueueJob(outcome.job);
+      } else if (isServerlessRuntime() && printPromise) {
         await printPromise;
+        await deletePdfFromNetlifyBlobs(outcome.job.id);
       }
       const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
       await syncJobToNetlifyBlobs(latestJob);
+      const queuePosition =
+        latestJob.state === "PAID" || latestJob.state === "PRINTING"
+          ? await getJobQueuePosition(db, latestJob.id)
+          : null;
       return NextResponse.json({
         ok: true,
         verified: true,
         job: toPublicJob(latestJob),
+        queuePosition,
       });
     }
     case "late_refund":

@@ -3,8 +3,17 @@ import { NextResponse } from "next/server";
 import { getConfig, isServerlessRuntime } from "@/lib/config";
 import { getDb, getJobById, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
-import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import {
+  deletePdfFromNetlifyBlobs,
+  hydrateJobIntoSqlite,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
+import {
+  enqueueRemoteQueueJob,
+  getEffectivePrinterHealth,
+  getJobQueuePosition,
+} from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
@@ -36,6 +45,9 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
 
+  const printer = await getEffectivePrinterHealth(config);
+  const remoteStation = printer.driver === "remote";
+
   const { outcome, printPromise } = processVerifiedConfirmation(
     db,
     {
@@ -43,16 +55,23 @@ export async function POST(req: Request) {
       amountPaise: job.amount_paise,
       paymentId: `demo_${crypto.randomUUID()}`,
     },
-    { config },
+    { config, skipLocalExecution: remoteStation },
   );
 
   if (outcome.status === "paid" || outcome.status === "duplicate") {
-    if (isServerlessRuntime() && printPromise) {
+    if (remoteStation && outcome.status === "paid") {
+      await enqueueRemoteQueueJob(outcome.job);
+    } else if (isServerlessRuntime() && printPromise) {
       await printPromise;
+      await deletePdfFromNetlifyBlobs(outcome.job.id);
     }
     const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
     await syncJobToNetlifyBlobs(latestJob);
-    return NextResponse.json({ job: toPublicJob(latestJob) });
+    const queuePosition =
+      latestJob.state === "PAID" || latestJob.state === "PRINTING"
+        ? await getJobQueuePosition(db, latestJob.id)
+        : null;
+    return NextResponse.json({ job: toPublicJob(latestJob), queuePosition });
   }
   if (outcome.status === "late_refund") {
     await syncJobToNetlifyBlobs(outcome.job);

@@ -1,6 +1,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { getDb, type PrintJob } from "./db";
 import { safeDeleteFile } from "./files";
+import { deletePdfFromNetlifyBlobs } from "./netlify-blobs-sync";
 
 export async function sweepExpiredJobs(
   db: DatabaseSync = getDb(),
@@ -20,6 +21,7 @@ export async function sweepExpiredJobs(
 
   for (const row of expired) {
     await safeDeleteFile(row.file_path);
+    await deletePdfFromNetlifyBlobs(row.id);
     db.prepare(
       `UPDATE jobs
        SET state = 'EXPIRED',

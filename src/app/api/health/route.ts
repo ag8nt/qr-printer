@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { ensureExpirySweeper, sweepExpiredJobs } from "@/lib/expiry";
-import { checkPrinterHealth } from "@/lib/printer";
+import { getEffectivePrinterHealth } from "@/lib/station-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -10,7 +10,7 @@ export async function GET() {
   const config = getConfig();
   ensureExpirySweeper();
   await sweepExpiredJobs();
-  const printer = await checkPrinterHealth(config);
+  const printer = await getEffectivePrinterHealth(config);
 
   return NextResponse.json({
     demoMode: config.demoMode,

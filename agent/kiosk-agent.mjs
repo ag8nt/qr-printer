@@ -1,0 +1,242 @@
+#!/usr/bin/env node
+/**
+ * KioskPrint Station Agent for Windows PC and Raspberry Pi / Linux.
+ * Connects outbound over HTTPS to /api/station/*, reports detected OS printers,
+ * pulls queued PAID print jobs one-by-one in FIFO order, prints silently, and deletes temp files.
+ *
+ * Usage:
+ *   KIOSK_SERVER_URL="https://qr-printer-tmk6.netlify.app" KIOSK_AGENT_SECRET="..." node agent/kiosk-agent.mjs
+ */
+
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+const SERVER_URL = (
+  process.env.KIOSK_SERVER_URL || "https://qr-printer-tmk6.netlify.app"
+).replace(/\/+$/, "");
+const AGENT_SECRET = (process.env.KIOSK_AGENT_SECRET || "").trim();
+const SUMATRA_PATH =
+  process.env.SUMATRA_PDF_PATH || "C:\\Program Files\\SumatraPDF\\SumatraPDF.exe";
+const DRY_RUN = process.argv.includes("--dry-run") || process.env.KIOSK_AGENT_DRY_RUN === "1";
+const POLL_MS = 2000;
+
+if (!AGENT_SECRET) {
+  console.error(
+    "[agent] Missing KIOSK_AGENT_SECRET. Open /station on your site to copy your setup command.",
+  );
+  process.exit(1);
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function detectPrintersAndDriver() {
+  if (DRY_RUN) {
+    return { driver: "test", printers: ["Simulated Test Printer"] };
+  }
+
+  if (process.platform === "win32") {
+    let printers = [];
+    try {
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"],
+        { timeout: 6000 },
+      );
+      printers = stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+    } catch {
+      printers = [];
+    }
+
+    let hasSumatra = false;
+    try {
+      await fs.access(SUMATRA_PATH);
+      hasSumatra = true;
+    } catch {
+      hasSumatra = false;
+    }
+
+    return { driver: hasSumatra ? "sumatra" : "test", printers };
+  }
+
+  // Raspberry Pi / Linux / macOS CUPS
+  let printers = [];
+  let hasLp = false;
+  try {
+    const { stdout } = await execFileAsync("lpstat", ["-a"], { timeout: 5000 });
+    hasLp = true;
+    printers = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim().split(/\s+/)[0])
+      .filter(Boolean);
+  } catch {
+    printers = [];
+  }
+
+  return { driver: hasLp ? "lp" : "test", printers };
+}
+
+async function printFile({ filePath, printerName, driver, copies, color }) {
+  if (DRY_RUN || driver === "test") {
+    console.log(
+      `[agent] Simulated print: ${copies}x ${color ? "colour" : "B&W"} -> "${printerName || "Test Spooler"}"`,
+    );
+    await sleep(900);
+    return;
+  }
+
+  if (!printerName) {
+    throw new Error("No printer selected in /station panel.");
+  }
+
+  if (driver === "sumatra") {
+    const colorFlag = color ? "color" : "monochrome";
+    await execFileAsync(
+      SUMATRA_PATH,
+      [
+        "-print-to",
+        printerName,
+        "-print-settings",
+        `${copies}x,${colorFlag}`,
+        "-silent",
+        filePath,
+      ],
+      { timeout: 60_000 },
+    );
+    return;
+  }
+
+  if (driver === "lp") {
+    const args = ["-d", printerName, "-n", String(copies)];
+    if (!color) {
+      args.push("-o", "ColorModel=Gray");
+    }
+    args.push(filePath);
+    await execFileAsync("lp", args, { timeout: 60_000 });
+    return;
+  }
+
+  throw new Error(`Unsupported driver: ${driver}`);
+}
+
+async function authFetch(urlPath, init = {}) {
+  return fetch(`${SERVER_URL}${urlPath}`, {
+    ...init,
+    headers: {
+      ...(init.headers || {}),
+      Authorization: `Bearer ${AGENT_SECRET}`,
+    },
+  });
+}
+
+async function processJob(job, station) {
+  const tmpFile = path.join(os.tmpdir(), `kiosk-${job.id}.pdf`);
+  console.log(
+    `[agent] Printing job ${job.id.slice(0, 8)}: "${job.originalName}" (${job.pages}p x ${job.copies}, ${job.color ? "Colour" : "B&W"})`,
+  );
+
+  try {
+    const pdfRes = await authFetch(`/api/station/jobs/${job.id}/pdf`);
+    if (!pdfRes.ok) {
+      throw new Error(`Failed to fetch PDF (${pdfRes.status})`);
+    }
+    const bytes = new Uint8Array(await pdfRes.arrayBuffer());
+    await fs.writeFile(tmpFile, bytes);
+
+    const { driver } = await detectPrintersAndDriver();
+    await printFile({
+      filePath: tmpFile,
+      printerName: station.activePrinter,
+      driver,
+      copies: job.copies,
+      color: job.color,
+    });
+
+    const completeRes = await authFetch(`/api/station/jobs/${job.id}/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "DONE" }),
+    });
+    if (!completeRes.ok) {
+      console.warn(`[agent] Warning: complete returned ${completeRes.status}`);
+    } else {
+      console.log(`[agent] Completed job ${job.id.slice(0, 8)} cleanly.`);
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Print failed on station.";
+    console.error(`[agent] Print failed for ${job.id.slice(0, 8)}:`, message);
+    await authFetch(`/api/station/jobs/${job.id}/complete`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "FAILED_REFUND", errorMessage: message }),
+    }).catch(() => undefined);
+  } finally {
+    await fs.unlink(tmpFile).catch(() => undefined);
+  }
+}
+
+async function main() {
+  console.log(`[agent] Starting KioskPrint Station Agent -> ${SERVER_URL}`);
+  const initial = await detectPrintersAndDriver();
+  console.log(
+    `[agent] Detected platform=${process.platform}, driver=${initial.driver}, printers=${JSON.stringify(initial.printers)}`,
+  );
+
+  let lastPrinterScan = 0;
+  let cachedCaps = initial;
+
+  while (true) {
+    try {
+      const now = Date.now();
+      if (now - lastPrinterScan > 15_000) {
+        cachedCaps = await detectPrintersAndDriver();
+        lastPrinterScan = now;
+      }
+
+      const pollRes = await authFetch("/api/station/poll", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          hostname: os.hostname(),
+          platform: process.platform,
+          agentDriver: cachedCaps.driver,
+          availablePrinters: cachedCaps.printers,
+        }),
+      });
+
+      if (pollRes.status === 401) {
+        console.error("[agent] 401 Unauthorized — check KIOSK_AGENT_SECRET.");
+        await sleep(5000);
+        continue;
+      }
+
+      if (!pollRes.ok) {
+        console.warn(`[agent] Poll returned ${pollRes.status}; retrying...`);
+        await sleep(POLL_MS);
+        continue;
+      }
+
+      const data = await pollRes.json();
+      if (data.job) {
+        await processJob(data.job, data.station || {});
+        continue; // Immediately check for next FIFO job in queue!
+      }
+    } catch (err) {
+      console.warn(
+        "[agent] Network poll error:",
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+
+    await sleep(POLL_MS);
+  }
+}
+
+void main();

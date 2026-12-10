@@ -25,6 +25,7 @@ export function processVerifiedConfirmation(
     config?: KioskConfig;
     executor?: PrintExecutor;
     awaitPrint?: boolean;
+    skipLocalExecution?: boolean;
   },
 ): { outcome: ConfirmationOutcome; printPromise?: Promise<void> } {
   const existingByPaymentId = getJobByPaymentId(db, confirmation.paymentId);
@@ -65,6 +66,12 @@ export function processVerifiedConfirmation(
     const latest = getJobByPaymentRef(db, job.id);
     if (latest) return { outcome: { status: "duplicate", job: latest } };
     return { outcome: { status: "not_found" } };
+  }
+
+  if (deps?.skipLocalExecution) {
+    return {
+      outcome: { status: "paid", job: atomic.job },
+    };
   }
 
   const printPromise = enqueuePrintJob(atomic.job.id, {

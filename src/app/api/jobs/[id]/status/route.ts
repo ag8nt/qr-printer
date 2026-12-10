@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { hydrateJobIntoSqlite } from "@/lib/netlify-blobs-sync";
+import { getJobQueuePosition } from "@/lib/station-store";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,5 +20,10 @@ export async function GET(
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
 
-  return NextResponse.json({ job: toPublicJob(job) });
+  const queuePosition =
+    job.state === "PAID" || job.state === "PRINTING"
+      ? await getJobQueuePosition(db, job.id)
+      : null;
+
+  return NextResponse.json({ job: toPublicJob(job), queuePosition });
 }

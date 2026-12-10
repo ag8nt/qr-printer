@@ -4,7 +4,7 @@ import { getDb, setJobAwaitingPayment, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
 import { createRazorpayOrder, RazorpayOrderError } from "@/lib/payments/razorpay-provider";
-import { checkPrinterHealth } from "@/lib/printer";
+import { getEffectivePrinterHealth } from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
@@ -56,7 +56,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const printer = await checkPrinterHealth(config);
+    const printer = await getEffectivePrinterHealth(config);
     if (!printer.online) {
       return NextResponse.json(
         { error: printer.reason || "Printer is offline right now." },
