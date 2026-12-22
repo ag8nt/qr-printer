@@ -46,7 +46,11 @@ export function isServerlessRuntime(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return Boolean(
-    env.NETLIFY || env.AWS_LAMBDA_FUNCTION_NAME || env.LAMBDA_TASK_ROOT,
+    env.VERCEL ||
+      env.VERCEL_ENV ||
+      env.NETLIFY ||
+      env.AWS_LAMBDA_FUNCTION_NAME ||
+      env.LAMBDA_TASK_ROOT,
   );
 }
 

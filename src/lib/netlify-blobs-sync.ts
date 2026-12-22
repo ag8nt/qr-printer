@@ -2,13 +2,135 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { getStore } from "@netlify/blobs";
+import {
+  del as vercelDel,
+  get as vercelGet,
+  list as vercelList,
+  put as vercelPut,
+} from "@vercel/blob";
 import { getJobById, getJobByPaymentRef, upsertJobRecord, type PrintJob } from "./db";
 
 const STORE_NAME = "kiosk-jobs-v1";
 let loggedContextOnce = false;
 
-export function isNetlifyBlobsEnabled(): boolean {
-  return Boolean(process.env.NETLIFY_BLOBS_CONTEXT || process.env.NETLIFY === "true");
+export interface CloudBlobStore {
+  get(
+    key: string,
+    options: { type: "json" | "text" | "arrayBuffer"; consistency?: "strong" | "eventual" },
+  ): Promise<unknown>;
+  set(key: string, value: string | Blob): Promise<unknown>;
+  setJSON(key: string, value: unknown): Promise<unknown>;
+  delete(key: string): Promise<void>;
+  list(options?: { prefix?: string }): Promise<{ blobs: Array<{ key: string }> }>;
+}
+
+export function isVercelBlobEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return Boolean(
+    (env.VERCEL === "1" || env.VERCEL_ENV || env.KIOSK_STORAGE_BACKEND === "vercel") &&
+      env.BLOB_READ_WRITE_TOKEN,
+  );
+}
+
+export function isNetlifyBlobsEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return (
+    isVercelBlobEnabled(env) ||
+    Boolean(env.NETLIFY_BLOBS_CONTEXT || env.NETLIFY === "true")
+  );
+}
+
+export function toVercelBlobPath(storeName: string, key: string): string {
+  const safeKey = key.replace(/^\/+/, "").replaceAll(":", "-");
+  return `${storeName}/${safeKey}`;
+}
+
+export function fromVercelBlobPath(storeName: string, pathname: string): string {
+  const prefix = `${storeName}/`;
+  return pathname.startsWith(prefix) ? pathname.slice(prefix.length) : pathname;
+}
+
+function createVercelBlobStore(storeName: string): CloudBlobStore {
+  return {
+    async get(key, options) {
+      try {
+        const res = await vercelGet(toVercelBlobPath(storeName, key), {
+          access: "private",
+          useCache: false,
+          abortSignal: AbortSignal.timeout(8000),
+        });
+        if (!res || res.statusCode !== 200 || !res.stream) return null;
+        const response = new Response(res.stream);
+        if (options.type === "json") return await response.json();
+        if (options.type === "arrayBuffer") return await response.arrayBuffer();
+        return await response.text();
+      } catch (err) {
+        if (err instanceof Error && err.name === "BlobNotFoundError") {
+          return null;
+        }
+        throw err;
+      }
+    },
+
+    async set(key, value) {
+      const contentType =
+        value instanceof Blob && value.type
+          ? value.type
+          : typeof value === "string"
+            ? "text/plain; charset=utf-8"
+            : "application/octet-stream";
+      return vercelPut(toVercelBlobPath(storeName, key), value, {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType,
+        abortSignal: AbortSignal.timeout(10000),
+      });
+    },
+
+    async setJSON(key, value) {
+      return vercelPut(toVercelBlobPath(storeName, key), JSON.stringify(value), {
+        access: "private",
+        addRandomSuffix: false,
+        allowOverwrite: true,
+        contentType: "application/json",
+        abortSignal: AbortSignal.timeout(8000),
+      });
+    },
+
+    async delete(key) {
+      try {
+        await vercelDel(toVercelBlobPath(storeName, key), {
+          abortSignal: AbortSignal.timeout(8000),
+        });
+      } catch (err) {
+        if (err instanceof Error && err.name === "BlobNotFoundError") return;
+        throw err;
+      }
+    },
+
+    async list(options) {
+      const prefix = options?.prefix
+        ? toVercelBlobPath(storeName, options.prefix)
+        : `${storeName}/`;
+      const blobs: Array<{ key: string }> = [];
+      let cursor: string | undefined;
+      do {
+        const page = await vercelList({
+          prefix,
+          cursor,
+          abortSignal: AbortSignal.timeout(8000),
+        });
+        for (const item of page.blobs) {
+          blobs.push({ key: fromVercelBlobPath(storeName, item.pathname) });
+        }
+        cursor = page.hasMore ? page.cursor : undefined;
+      } while (cursor);
+      return { blobs };
+    },
+  };
 }
 
 async function blobsFetchWithTimeout(
@@ -39,7 +161,10 @@ async function blobsFetchWithTimeout(
   }
 }
 
-export function openNetlifyBlobStore(name: string) {
+export function openNetlifyBlobStore(name: string): CloudBlobStore {
+  if (isVercelBlobEnabled()) {
+    return createVercelBlobStore(name);
+  }
   if (!loggedContextOnce) {
     loggedContextOnce = true;
     const g = globalThis as Record<string, unknown>;
@@ -49,11 +174,29 @@ export function openNetlifyBlobStore(name: string) {
       netlify: process.env.NETLIFY ?? null,
     });
   }
-  return getStore({
+  const store = getStore({
     name,
     consistency: "strong",
     fetch: blobsFetchWithTimeout,
   });
+  return {
+    get: (key, options) => {
+      if (options.type === "json") {
+        return store.get(key, { type: "json", consistency: options.consistency ?? "strong" });
+      }
+      if (options.type === "arrayBuffer") {
+        return store.get(key, { type: "arrayBuffer", consistency: options.consistency ?? "strong" });
+      }
+      return store.get(key, { type: "text", consistency: options.consistency ?? "strong" });
+    },
+    set: (key, value) => store.set(key, value),
+    setJSON: (key, value) => store.setJSON(key, value),
+    delete: (key) => store.delete(key),
+    list: async (options) => {
+      const res = await store.list(options);
+      return { blobs: res.blobs.map((b) => ({ key: b.key })) };
+    },
+  };
 }
 
 function getJobsStore() {
@@ -137,10 +280,10 @@ export async function hydrateJobByRefIntoSqlite(
 
   try {
     const store = getJobsStore();
-    const mappedId = await store.get(`ref:${ref}`, {
+    const mappedId = (await store.get(`ref:${ref}`, {
       type: "text",
       consistency: "strong",
-    });
+    })) as string | null;
     const targetId = mappedId?.trim() || ref;
     return await hydrateJobIntoSqlite(db, targetId);
   } catch (err) {

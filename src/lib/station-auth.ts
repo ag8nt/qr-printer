@@ -80,7 +80,9 @@ export function buildStationCookieHeader(
   maxAgeSec: number = Math.floor(SESSION_TTL_MS / 1000),
 ): string {
   const isProd =
-    process.env.NODE_ENV === "production" || Boolean(process.env.NETLIFY);
+    process.env.NODE_ENV === "production" ||
+    Boolean(process.env.VERCEL) ||
+    Boolean(process.env.NETLIFY);
   const parts = [
     `${STATION_COOKIE_NAME}=${encodeURIComponent(token)}`,
     "Path=/",

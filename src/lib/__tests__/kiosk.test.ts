@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { PDFDocument } from "pdf-lib";
-import { getConfig } from "../config";
+import { getConfig, isServerlessRuntime } from "../config";
 import {
   calculateQuotePaise,
   createDatabase,
@@ -16,7 +16,13 @@ import {
 } from "../db";
 import { sweepExpiredJobs } from "../expiry";
 import { FileValidationError, validateAndPreparePdf, writeJobPdf } from "../files";
-import { shouldPreferRemoteJob } from "../netlify-blobs-sync";
+import {
+  fromVercelBlobPath,
+  isNetlifyBlobsEnabled,
+  isVercelBlobEnabled,
+  shouldPreferRemoteJob,
+  toVercelBlobPath,
+} from "../netlify-blobs-sync";
 import { processVerifiedConfirmation } from "../payment-processor";
 import { NoxPayProvider } from "../payments/noxpay-provider";
 import {
@@ -640,4 +646,25 @@ test("shouldPreferRemoteJob replaces stale local SQLite rows with newer Blob sta
     ),
     false,
   );
+});
+
+test("Vercel serverless detection and Blob path roundtrips keep FIFO ordering", () => {
+  assert.equal(isServerlessRuntime({ VERCEL: "1" }), true);
+  assert.equal(isVercelBlobEnabled({ BLOB_READ_WRITE_TOKEN: "tok" }), false);
+  assert.equal(
+    isVercelBlobEnabled({ VERCEL: "1", BLOB_READ_WRITE_TOKEN: "tok" }),
+    true,
+  );
+  assert.equal(
+    isNetlifyBlobsEnabled({ VERCEL: "1", BLOB_READ_WRITE_TOKEN: "tok" }),
+    true,
+  );
+
+  const q1 = toVercelBlobPath("kiosk-station-v1", "queue/2026-12-22T07:01:00.000Z_job-a");
+  const q2 = toVercelBlobPath("kiosk-station-v1", "queue/2026-12-22T07:02:00.000Z_job-b");
+  assert.equal(q1.includes(":"), false);
+  assert.equal(q1.localeCompare(q2) < 0, true);
+  const k1 = fromVercelBlobPath("kiosk-station-v1", q1);
+  assert.equal(toVercelBlobPath("kiosk-station-v1", k1), q1);
+  assert.equal(k1.slice(k1.lastIndexOf("_") + 1), "job-a");
 });
