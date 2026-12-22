@@ -16,6 +16,7 @@ import {
 } from "../db";
 import { sweepExpiredJobs } from "../expiry";
 import { FileValidationError, validateAndPreparePdf, writeJobPdf } from "../files";
+import { shouldPreferRemoteJob } from "../netlify-blobs-sync";
 import { processVerifiedConfirmation } from "../payment-processor";
 import { NoxPayProvider } from "../payments/noxpay-provider";
 import {
@@ -581,4 +582,62 @@ test("remote station FIFO queue serializes simultaneous payers and purges PDFs",
   } finally {
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("shouldPreferRemoteJob replaces stale local SQLite rows with newer Blob state", () => {
+  const baseJob = {
+    id: "job-stale-check",
+    original_name: "doc.pdf",
+    mime_type: "application/pdf",
+    file_path: "/tmp/doc.pdf",
+    pages: 1,
+    copies: 1,
+    color: 0,
+    amount_paise: 200,
+    state: "AWAITING_PAYMENT" as const,
+    provider: "razorpay",
+    provider_ref: "order_123",
+    provider_payment_id: null,
+    upi_link: "",
+    qr_payload: null,
+    error_message: null,
+    expires_at: "2026-12-22T07:17:15.000Z",
+    created_at: "2026-12-22T07:07:10.000Z",
+    updated_at: "2026-12-22T07:07:15.000Z",
+  };
+
+  // Remote moved ahead to PRINTING / DONE on another Lambda container
+  assert.equal(
+    shouldPreferRemoteJob(baseJob, {
+      ...baseJob,
+      state: "PRINTING",
+      updated_at: "2026-12-22T07:07:20.000Z",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldPreferRemoteJob(baseJob, {
+      ...baseJob,
+      state: "DONE",
+      file_path: null,
+      updated_at: "2026-12-22T07:07:25.000Z",
+    }),
+    true,
+  );
+  // Operator requeue moves PRINTING -> PAID with newer updated_at
+  assert.equal(
+    shouldPreferRemoteJob(
+      { ...baseJob, state: "PRINTING", updated_at: "2026-12-22T07:07:20.000Z" },
+      { ...baseJob, state: "PAID", updated_at: "2026-12-22T07:07:30.000Z" },
+    ),
+    true,
+  );
+  // Older remote snapshot does not overwrite strictly newer local write
+  assert.equal(
+    shouldPreferRemoteJob(
+      { ...baseJob, state: "DONE", updated_at: "2026-12-22T07:07:25.000Z" },
+      { ...baseJob, state: "AWAITING_PAYMENT", updated_at: "2026-12-22T07:07:15.000Z" },
+    ),
+    false,
+  );
 });

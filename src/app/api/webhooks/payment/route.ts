@@ -40,14 +40,15 @@ export async function POST(req: Request) {
 
   switch (outcome.status) {
     case "paid": {
-      if (remoteStation) {
-        await enqueueRemoteQueueJob(outcome.job);
-      } else if (isServerlessRuntime() && printPromise) {
+      if (isServerlessRuntime() && printPromise) {
         await printPromise;
         await deletePdfFromNetlifyBlobs(outcome.job.id);
       }
       const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
       await syncJobToNetlifyBlobs(latestJob);
+      if (remoteStation) {
+        await enqueueRemoteQueueJob(latestJob);
+      }
       return NextResponse.json({ ok: true, state: latestJob.state });
     }
     case "duplicate":

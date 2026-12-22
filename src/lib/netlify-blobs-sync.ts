@@ -87,12 +87,21 @@ export async function syncJobToNetlifyBlobs(job: PrintJob | null | undefined): P
   }
 }
 
+export function shouldPreferRemoteJob(local: PrintJob, remote: PrintJob): boolean {
+  const localMs = Date.parse(local.updated_at);
+  const remoteMs = Date.parse(remote.updated_at);
+  if (Number.isFinite(localMs) && Number.isFinite(remoteMs)) {
+    return remoteMs >= localMs;
+  }
+  return true;
+}
+
 export async function hydrateJobIntoSqlite(
   db: DatabaseSync,
   id: string,
 ): Promise<PrintJob | null> {
   const local = getJobById(db, id);
-  if (local || !isNetlifyBlobsEnabled()) return local;
+  if (!isNetlifyBlobsEnabled()) return local;
 
   try {
     const store = getJobsStore();
@@ -100,14 +109,18 @@ export async function hydrateJobIntoSqlite(
       type: "json",
       consistency: "strong",
     })) as PrintJob | null;
-    if (!remote) return null;
+    if (!remote) return local;
 
-    upsertJobRecord(db, remote);
-    await ensureLocalFileIfPresent(remote);
-    return getJobById(db, id);
+    if (!local || shouldPreferRemoteJob(local, remote)) {
+      upsertJobRecord(db, remote);
+      await ensureLocalFileIfPresent(remote);
+      return getJobById(db, id);
+    }
+
+    return local;
   } catch (err) {
     console.warn("[kiosk] Netlify Blobs hydrate failed:", err);
-    return null;
+    return local;
   }
 }
 
@@ -116,7 +129,11 @@ export async function hydrateJobByRefIntoSqlite(
   ref: string,
 ): Promise<PrintJob | null> {
   const local = getJobByPaymentRef(db, ref);
-  if (local || !isNetlifyBlobsEnabled()) return local;
+  if (!isNetlifyBlobsEnabled()) return local;
+
+  if (local) {
+    return await hydrateJobIntoSqlite(db, local.id);
+  }
 
   try {
     const store = getJobsStore();
@@ -128,7 +145,7 @@ export async function hydrateJobByRefIntoSqlite(
     return await hydrateJobIntoSqlite(db, targetId);
   } catch (err) {
     console.warn("[kiosk] Netlify Blobs ref hydrate failed:", err);
-    return null;
+    return local;
   }
 }
 
