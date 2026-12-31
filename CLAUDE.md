@@ -49,7 +49,7 @@ Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/li
 - `src/app/api/station/**` — Station auth (`auth`), dashboard state/settings (`state`), agent polling (`poll`), PDF download (`jobs/[id]/pdf`), completion (`jobs/[id]/complete`), and operator actions (`jobs/[id]/action`).
 - `src/components/kiosk-app.tsx` — 6-step mobile UI (ElevenLabs aesthetic, `QuantityRuler`, PDF/image preview via `public/pdf.worker.min.mjs`, live `queuePosition`).
 - `src/components/station-panel.tsx` & `src/app/station/page.tsx` — PIN-protected operator dashboard (`test` vs `remote` mode, printer picker, queue controls, agent command reveal/copy).
-- `agent/kiosk-agent.mjs` — Zero-dependency Node.js bridge for Windows PC (`Get-Printer` + `SumatraPDF.exe`) or Raspberry Pi / Linux (CUPS `lpstat` + `lp`). Supports `--dry-run`.
+- `agent/kiosk-agent.mjs` — Zero-dependency Node.js bridge for Windows PC (`Get-Printer` + `SumatraPDF.exe`) or Raspberry Pi / Linux (CUPS `lpstat` + `lp`). Supports `--dry-run`. Stops polling (kiosk goes offline) when no real printer is connected. `agent/setup-pi.sh` installs it on a Raspberry Pi as the `kiosk-agent` service.
 
 ## Critical Rules & Invariants
 
@@ -63,7 +63,7 @@ Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/li
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (34 tests), lint, and production build
+# Typecheck, unit tests (36 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

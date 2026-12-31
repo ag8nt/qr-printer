@@ -51,7 +51,26 @@ async function findSumatra() {
   return null;
 }
 
-/** driver is null when nothing on this machine can print; that must never look like a print. */
+const LINUX_ENV = { ...process.env, LC_ALL: "C" };
+
+/** Any printer on USB right now? Unknown counts as yes, so an odd system can still print. */
+async function linuxUsbPrinterPresent() {
+  const root = "/sys/bus/usb/devices";
+  try {
+    for (const entry of await fs.readdir(root)) {
+      const cls = await fs.readFile(`${root}/${entry}/bInterfaceClass`, "utf8").catch(() => "");
+      if (cls.trim() === "07") return true;
+    }
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Lists only real printers that are connected now, so students are never charged for a print
+ * that cannot come out. driver is null when nothing on this machine can print.
+ */
 async function detectPrintersAndDriver() {
   if (DRY_RUN) {
     return { driver: "test", printers: ["Simulated Test Printer"] };
@@ -62,13 +81,17 @@ async function detectPrintersAndDriver() {
     try {
       const { stdout } = await execFileAsync(
         "powershell.exe",
-        ["-NoProfile", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"],
-        { timeout: 6000 },
+        [
+          "-NoProfile",
+          "-Command",
+          "Get-CimInstance Win32_Printer | Where-Object { -not $_.WorkOffline } | ForEach-Object { $_.Name }",
+        ],
+        { timeout: 15_000 },
       );
       printers = stdout
         .split(/\r?\n/)
         .map((line) => line.trim())
-        .filter(Boolean);
+        .filter((name) => name && !/onenote|print to pdf|xps|fax/i.test(name));
     } catch {
       printers = [];
     }
@@ -81,14 +104,15 @@ async function detectPrintersAndDriver() {
   let printers = [];
   let hasLp = false;
   try {
-    const { stdout } = await execFileAsync("lpstat", ["-a"], { timeout: 5000 });
+    const { stdout } = await execFileAsync("lpstat", ["-v"], { timeout: 5000, env: LINUX_ENV });
     hasLp = true;
-    printers = stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim().split(/\s+/)[0])
-      .filter(Boolean);
-  } catch {
-    printers = [];
+    const usbPresent = await linuxUsbPrinterPresent();
+    printers = [...stdout.matchAll(/^device for (.+?): (\S+)/gm)]
+      .filter(([, , uri]) => usbPresent || !uri.startsWith("usb:"))
+      .map(([, name]) => name);
+  } catch (err) {
+    // lpstat also fails when CUPS is installed but has no printers yet.
+    hasLp = err?.code !== "ENOENT";
   }
 
   return { driver: hasLp ? "lp" : null, printers };
@@ -140,6 +164,43 @@ async function waitForWindowsPrint(printerName, earlierIds, sheets) {
   }
 }
 
+/** lp returns once CUPS has the job; wait until the printer has taken all of it. */
+async function waitForCupsPrint(printerName, requestId, sheets) {
+  const deadline = Date.now() + 5 * 60_000 + sheets * 20_000;
+  const list = async (which, ...extra) => {
+    const { stdout } = await execFileAsync(
+      "lpstat",
+      [...extra, "-W", which, "-o", printerName],
+      { timeout: 15_000, env: LINUX_ENV },
+    );
+    return stdout;
+  };
+  const isListed = (text) => text.split("\n").some((line) => line.split(/\s+/)[0] === requestId);
+
+  for (;;) {
+    let pending = true;
+    try {
+      pending = isListed(await list("not-completed"));
+    } catch {
+      // CUPS is briefly unavailable: keep waiting until the deadline.
+    }
+    if (!pending) break;
+    if (Date.now() > deadline) {
+      // Cancel it, so a refunded job does not print later when paper is added.
+      await execFileAsync("cancel", [requestId], { timeout: 15_000 }).catch(() => undefined);
+      throw new Error("The printer did not finish. Check paper, ink, or a jam.");
+    }
+    await sleep(2000);
+  }
+
+  // Each job starts at column 0; its details follow on indented lines.
+  const history = await list("completed", "-l").catch(() => "");
+  const details = history.split(/\n(?=\S)/).find(isListed) ?? "";
+  if (/aborted|cancell?ed/i.test(details)) {
+    throw new Error("The printer rejected the job.");
+  }
+}
+
 async function printFile({ filePath, printerName, driver, copies, color, pages }) {
   if (DRY_RUN || driver === "test") {
     console.log(
@@ -174,11 +235,15 @@ async function printFile({ filePath, printerName, driver, copies, color, pages }
 
   if (driver === "lp") {
     const args = ["-d", printerName, "-n", String(copies)];
+    args.push("-o", "media=A4", "-o", "fit-to-page");
     if (!color) {
-      args.push("-o", "ColorModel=Gray");
+      // Drivers name this differently (Epson uses Ink) and ignore names they do not know.
+      args.push("-o", "Ink=MONO", "-o", "ColorModel=Gray");
     }
     args.push(filePath);
-    await execFileAsync("lp", args, { timeout: 60_000 });
+    const { stdout } = await execFileAsync("lp", args, { timeout: 60_000, env: LINUX_ENV });
+    const requestId = stdout.match(/request id is (\S+)/)?.[1];
+    if (requestId) await waitForCupsPrint(printerName, requestId, pages * copies);
     return;
   }
 
@@ -303,6 +368,7 @@ async function main() {
     process.exit(1);
   }
 
+  let printerReady = true;
   let lastPrinterScan = 0;
   let cachedCaps = initial;
 
@@ -318,6 +384,18 @@ async function main() {
         await sleep(5000);
         continue;
       }
+
+      // Not polling takes the kiosk offline within 20 seconds, which stops new payments.
+      if (cachedCaps.printers.length === 0) {
+        if (printerReady) {
+          console.error("[agent] No printer connected. The kiosk is paused. Check power and USB.");
+        }
+        printerReady = false;
+        await sleep(POLL_MS);
+        continue;
+      }
+      if (!printerReady) console.log(`[agent] Printer connected: ${cachedCaps.printers[0]}`);
+      printerReady = true;
 
       const pollRes = await authFetch("/api/station/poll", {
         method: "POST",
