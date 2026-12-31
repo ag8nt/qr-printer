@@ -104,10 +104,10 @@ export default function StationPanel() {
     if (authState !== "unlocked") return;
     let active = true;
     const tick = () => {
-      if (active) void loadState();
+      if (active && document.visibilityState === "visible") void loadState();
     };
     const init = window.setTimeout(tick, 0);
-    const id = window.setInterval(tick, 2500);
+    const id = window.setInterval(tick, 5000);
     return () => {
       active = false;
       window.clearTimeout(init);

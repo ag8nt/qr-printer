@@ -26,7 +26,7 @@ async function handleGet() {
     provider: config.paymentProvider,
     razorpayKeyId:
       config.paymentProvider === "razorpay"
-        ? process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || config.razorpayKeyId
+        ? config.razorpayKeyId
         : undefined,
     pricingBwPaise: config.pricingBwPaise,
     pricingColorPaise: config.pricingColorPaise,

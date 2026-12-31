@@ -28,6 +28,8 @@ const STATION_KEY = "station:default";
 const SETTINGS_KEY = "station:settings";
 const QUEUE_PREFIX = "queue/";
 const HEARTBEAT_TTL_MS = 20_000;
+// Idle polls only save the heartbeat this often, to stay within storage quotas.
+const HEARTBEAT_SAVE_MS = 9_000;
 const LEASE_DURATION_MS = 90_000;
 
 export type StationDriverMode = "test" | "remote";
@@ -353,6 +355,14 @@ export async function claimNextPrintJob(
   const state = await getStationState(config);
   const now = new Date();
   const nowMs = now.getTime();
+  const before = JSON.stringify({ ...state, lastSeenAt: null });
+  const lastSavedMs = state.lastSeenAt ? Date.parse(state.lastSeenAt) : 0;
+  const saveIfNeeded = async () => {
+    const changed = JSON.stringify({ ...state, lastSeenAt: null }) !== before;
+    if (changed || nowMs - lastSavedMs >= HEARTBEAT_SAVE_MS) {
+      await saveStationState(state, config);
+    }
+  };
 
   const printers = Array.isArray(heartbeat.availablePrinters)
     ? heartbeat.availablePrinters.filter(
@@ -380,7 +390,7 @@ export async function claimNextPrintJob(
       new Date(state.activeLeaseExpiresAt).getTime() > nowMs;
 
     if (activeJob && activeJob.state === "PRINTING" && leaseValid) {
-      await saveStationState(state, config);
+      await saveIfNeeded();
       return { station: state, job: null };
     }
 
@@ -393,13 +403,13 @@ export async function claimNextPrintJob(
   const queue = await getQueuedPrintJobs(db);
   const nextPaid = queue.find((j) => j.state === "PAID") ?? null;
   if (!nextPaid) {
-    await saveStationState(state, config);
+    await saveIfNeeded();
     return { station: state, job: null };
   }
 
   const claimed = transitionJobPrintState(db, nextPaid.id, "PAID", "PRINTING");
   if (!claimed) {
-    await saveStationState(state, config);
+    await saveIfNeeded();
     return { station: state, job: null };
   }
 

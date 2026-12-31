@@ -27,7 +27,7 @@ const SUMATRA_PATHS = [
 ].filter(Boolean);
 let sumatraPath = null;
 const DRY_RUN = process.argv.includes("--dry-run") || process.env.KIOSK_AGENT_DRY_RUN === "1";
-const POLL_MS = 2000;
+const POLL_MS = 5000;
 
 if (!AGENT_SECRET) {
   console.error(

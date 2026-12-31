@@ -9,6 +9,7 @@ import {
   put as vercelPut,
 } from "@vercel/blob";
 import { getJobById, getJobByPaymentRef, upsertJobRecord, type PrintJob } from "./db";
+import { createRedisStore, isRedisEnabled } from "./redis-store";
 import { withStorageRetry } from "./storage-errors";
 
 const STORE_NAME = "kiosk-jobs-v1";
@@ -46,6 +47,7 @@ export function isNetlifyBlobsEnabled(
 ): boolean {
   return (
     storeOverrideForTests !== null ||
+    isRedisEnabled(env) ||
     isVercelBlobEnabled(env) ||
     Boolean(env.NETLIFY_BLOBS_CONTEXT || env.NETLIFY === "true")
   );
@@ -188,6 +190,7 @@ export function openNetlifyBlobStore(name: string): CloudBlobStore {
 
 function openRawBlobStore(name: string): CloudBlobStore {
   if (storeOverrideForTests) return storeOverrideForTests(name);
+  if (isRedisEnabled()) return createRedisStore(name);
   if (isVercelBlobEnabled()) {
     return createVercelBlobStore(name);
   }

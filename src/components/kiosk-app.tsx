@@ -324,7 +324,7 @@ export default function KioskApp() {
       }
     };
 
-    const intervalId = window.setInterval(poll, 1500);
+    const intervalId = window.setInterval(poll, 2500);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         void poll();
@@ -432,8 +432,8 @@ export default function KioskApp() {
       pages: number;
       copies: number;
     }) => {
-      const key =
-        process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID || health.razorpayKeyId || "";
+      // Served by the API so it always matches the key that created the order.
+      const key = health.razorpayKeyId || "";
       if (!key) {
         setError("Razorpay Key ID is not configured.");
         return;

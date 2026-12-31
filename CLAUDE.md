@@ -15,7 +15,7 @@ This file is automatically read by Claude Code when working in `D:\Clude Agent\q
 
 ## Database & Storage Architecture
 
-There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switches automatically by runtime:
+Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/lib/redis-store.ts`, `KV_REST_API_URL` + `KV_REST_API_TOKEN`) is used when configured, with the same keys as below plus expiry times. Vercel Blob is only the fallback: agent polling exhausts its Hobby quota (2,000 advanced operations a month) and the store gets suspended. Keep polling cheap; Upstash's free plan allows 500K commands a month.
 
 1. **Vercel (Production / Preview):**
    - Persistent source of truth: **Vercel Private Blob** (`@vercel/blob`, `access: "private"`, `useCache: false`, `allowOverwrite: true`) via `CloudBlobStore` in `src/lib/netlify-blobs-sync.ts`.
@@ -63,7 +63,7 @@ There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switche
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (26 tests), lint, and production build
+# Typecheck, unit tests (29 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

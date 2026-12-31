@@ -9,8 +9,8 @@ flowchart LR
   A[Student's phone] -->|1. upload PDF or image| B[Website on Vercel]
   B -->|2. create order| C[Payment gateway]
   C -->|3. signed confirmation| B
-  B -->|4. save job, then queue it| D[(Blob storage)]
-  E[Agent on printer PC] -->|5. poll every 2 s| B
+  B -->|4. save job, then queue it| D[(Redis database)]
+  E[Agent on printer PC] -->|5. poll every 5 s| B
   E -->|6. print silently| F[Epson L3250]
   E -->|7. report done, file deleted| B
 ```
