@@ -136,14 +136,58 @@ async function authFetch(urlPath, init = {}) {
   });
 }
 
+/** Retries network errors and 5xx/408/429; returns the last response, or throws if none arrived. */
+async function authFetchWithRetry(urlPath, init, attempts) {
+  for (let attempt = 1; ; attempt++) {
+    let failure;
+    try {
+      const res = await authFetch(urlPath, { ...init, signal: AbortSignal.timeout(30_000) });
+      const retryable = res.status >= 500 || res.status === 408 || res.status === 429;
+      if (!retryable || attempt >= attempts) return res;
+      failure = `HTTP ${res.status}`;
+    } catch (err) {
+      if (attempt >= attempts) throw err;
+      failure = err instanceof Error ? err.message : String(err);
+    }
+    const delay = Math.min(30_000, 1000 * 2 ** (attempt - 1));
+    console.warn(`[agent] ${urlPath} failed (${failure}); retrying in ${delay / 1000}s...`);
+    await sleep(delay);
+  }
+}
+
+/** Keeps trying for about 10 minutes: only the agent knows whether the paper came out. */
+async function reportResult(job, result) {
+  const id = job.id.slice(0, 8);
+  try {
+    const res = await authFetchWithRetry(
+      `/api/station/jobs/${job.id}/complete`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(result),
+      },
+      24,
+    );
+    if (res.ok) {
+      console.log(`[agent] Reported job ${id} as ${result.status}.`);
+      return;
+    }
+    console.error(`[agent] Server rejected the ${result.status} report for ${id} (${res.status}).`);
+  } catch (err) {
+    console.error(`[agent] Could not report ${id}:`, err instanceof Error ? err.message : err);
+  }
+  console.error(`[agent] Job ${id} is ${result.status}. Resolve it by hand in /station.`);
+}
+
 async function processJob(job, station) {
   const tmpFile = path.join(os.tmpdir(), `kiosk-${job.id}.pdf`);
   console.log(
     `[agent] Printing job ${job.id.slice(0, 8)}: "${job.originalName}" (${job.pages}p x ${job.copies}, ${job.color ? "Colour" : "B&W"})`,
   );
 
+  let result = { status: "DONE" };
   try {
-    const pdfRes = await authFetch(`/api/station/jobs/${job.id}/pdf`);
+    const pdfRes = await authFetchWithRetry(`/api/station/jobs/${job.id}/pdf`, {}, 5);
     if (!pdfRes.ok) {
       throw new Error(`Failed to fetch PDF (${pdfRes.status})`);
     }
@@ -158,28 +202,15 @@ async function processJob(job, station) {
       copies: job.copies,
       color: job.color,
     });
-
-    const completeRes = await authFetch(`/api/station/jobs/${job.id}/complete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "DONE" }),
-    });
-    if (!completeRes.ok) {
-      console.warn(`[agent] Warning: complete returned ${completeRes.status}`);
-    } else {
-      console.log(`[agent] Completed job ${job.id.slice(0, 8)} cleanly.`);
-    }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Print failed on station.";
     console.error(`[agent] Print failed for ${job.id.slice(0, 8)}:`, message);
-    await authFetch(`/api/station/jobs/${job.id}/complete`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "FAILED_REFUND", errorMessage: message }),
-    }).catch(() => undefined);
+    result = { status: "FAILED_REFUND", errorMessage: message };
   } finally {
     await fs.unlink(tmpFile).catch(() => undefined);
   }
+  // Outside the try: a failed report must never turn a finished print into a refund.
+  await reportResult(job, result);
 }
 
 async function main() {

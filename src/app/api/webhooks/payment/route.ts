@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getConfig, isServerlessRuntime } from "@/lib/config";
-import { getDb, getJobById } from "@/lib/db";
+import { getDb } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import {
   deletePdfFromNetlifyBlobs,
@@ -10,13 +10,14 @@ import {
 import { getPaymentProvider } from "@/lib/payments";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 import {
-  enqueueRemoteQueueJob,
-  getEffectivePrinterHealth,
+  isRemoteStation,
+  persistPaidJob,
 } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   const db = getDb();
   await sweepExpiredJobs(db);
@@ -30,8 +31,7 @@ export async function POST(req: Request) {
   }
 
   await hydrateJobByRefIntoSqlite(db, verified.providerRef);
-  const printer = await getEffectivePrinterHealth(config);
-  const remoteStation = printer.driver === "remote";
+  const remoteStation = await isRemoteStation(config);
 
   const { outcome, printPromise } = processVerifiedConfirmation(db, verified, {
     config,
@@ -44,15 +44,13 @@ export async function POST(req: Request) {
         await printPromise;
         await deletePdfFromNetlifyBlobs(outcome.job.id);
       }
-      const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
-      await syncJobToNetlifyBlobs(latestJob);
-      if (remoteStation) {
-        await enqueueRemoteQueueJob(latestJob);
-      }
+      const latestJob = await persistPaidJob(db, outcome.job, remoteStation);
       return NextResponse.json({ ok: true, state: latestJob.state });
     }
-    case "duplicate":
-      return NextResponse.json({ ok: true, duplicate: true, state: outcome.job.state });
+    case "duplicate": {
+      const latestJob = await persistPaidJob(db, outcome.job, remoteStation);
+      return NextResponse.json({ ok: true, duplicate: true, state: latestJob.state });
+    }
     case "late_refund":
       await syncJobToNetlifyBlobs(outcome.job);
       return NextResponse.json(
@@ -67,3 +65,5 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Job is not awaiting payment." }, { status: 409 });
   }
 }
+
+export const POST = withStorageGuard(handlePost);

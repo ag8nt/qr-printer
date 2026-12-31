@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { NextResponse } from "next/server";
 import { getConfig, isServerlessRuntime } from "@/lib/config";
-import { getDb, getJobById, toPublicJob } from "@/lib/db";
+import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import {
   deletePdfFromNetlifyBlobs,
@@ -10,14 +10,15 @@ import {
 } from "@/lib/netlify-blobs-sync";
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 import {
-  enqueueRemoteQueueJob,
-  getEffectivePrinterHealth,
+  isRemoteStation,
+  persistPaidJob,
   getJobQueuePosition,
 } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   if (!config.demoMode || config.paymentProvider !== "mock") {
     return NextResponse.json(
@@ -45,8 +46,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
 
-  const printer = await getEffectivePrinterHealth(config);
-  const remoteStation = printer.driver === "remote";
+  const remoteStation = await isRemoteStation(config);
 
   const { outcome, printPromise } = processVerifiedConfirmation(
     db,
@@ -63,11 +63,7 @@ export async function POST(req: Request) {
       await printPromise;
       await deletePdfFromNetlifyBlobs(outcome.job.id);
     }
-    const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
-    await syncJobToNetlifyBlobs(latestJob);
-    if (remoteStation && outcome.status === "paid") {
-      await enqueueRemoteQueueJob(latestJob);
-    }
+    const latestJob = await persistPaidJob(db, outcome.job, remoteStation);
     const queuePosition =
       latestJob.state === "PAID" || latestJob.state === "PRINTING"
         ? await getJobQueuePosition(db, latestJob.id)
@@ -86,3 +82,5 @@ export async function POST(req: Request) {
     { status: 409 },
   );
 }
+
+export const POST = withStorageGuard(handlePost);

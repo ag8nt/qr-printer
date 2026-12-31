@@ -9,9 +9,17 @@ import {
   put as vercelPut,
 } from "@vercel/blob";
 import { getJobById, getJobByPaymentRef, upsertJobRecord, type PrintJob } from "./db";
+import { withStorageRetry } from "./storage-errors";
 
 const STORE_NAME = "kiosk-jobs-v1";
 let loggedContextOnce = false;
+let storeOverrideForTests: ((name: string) => CloudBlobStore) | null = null;
+
+export function setCloudStoreForTests(
+  factory: ((name: string) => CloudBlobStore) | null,
+): void {
+  storeOverrideForTests = factory;
+}
 
 export interface CloudBlobStore {
   get(
@@ -37,6 +45,7 @@ export function isNetlifyBlobsEnabled(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return (
+    storeOverrideForTests !== null ||
     isVercelBlobEnabled(env) ||
     Boolean(env.NETLIFY_BLOBS_CONTEXT || env.NETLIFY === "true")
   );
@@ -61,7 +70,10 @@ function createVercelBlobStore(storeName: string): CloudBlobStore {
           useCache: false,
           abortSignal: AbortSignal.timeout(8000),
         });
-        if (!res || res.statusCode !== 200 || !res.stream) return null;
+        if (!res) return null;
+        if (res.statusCode !== 200 || !res.stream) {
+          throw new Error(`Unexpected blob status ${res.statusCode}`);
+        }
         const response = new Response(res.stream);
         if (options.type === "json") return await response.json();
         if (options.type === "arrayBuffer") return await response.arrayBuffer();
@@ -162,6 +174,20 @@ async function blobsFetchWithTimeout(
 }
 
 export function openNetlifyBlobStore(name: string): CloudBlobStore {
+  const store = openRawBlobStore(name);
+  const retry = <T>(op: string, run: () => Promise<T>) =>
+    withStorageRetry(`${op} ${name}`, run);
+  return {
+    get: (key, options) => retry("get", () => store.get(key, options)),
+    set: (key, value) => retry("set", () => store.set(key, value)),
+    setJSON: (key, value) => retry("setJSON", () => store.setJSON(key, value)),
+    delete: (key) => retry("delete", () => store.delete(key)),
+    list: (options) => retry("list", () => store.list(options)),
+  };
+}
+
+function openRawBlobStore(name: string): CloudBlobStore {
+  if (storeOverrideForTests) return storeOverrideForTests(name);
   if (isVercelBlobEnabled()) {
     return createVercelBlobStore(name);
   }
@@ -217,17 +243,26 @@ async function ensureLocalFileIfPresent(job: PrintJob): Promise<void> {
   }
 }
 
+/** Throws StorageUnavailableError when the job could not be saved. */
 export async function syncJobToNetlifyBlobs(job: PrintJob | null | undefined): Promise<void> {
   if (!job || !isNetlifyBlobsEnabled()) return;
-  try {
-    const store = getJobsStore();
-    await store.setJSON(`job:${job.id}`, job);
-    if (job.provider_ref) {
-      await store.set(`ref:${job.provider_ref}`, job.id);
-    }
-  } catch (err) {
-    console.warn("[kiosk] Netlify Blobs sync skipped:", err);
+  const store = getJobsStore();
+  // Index first: once the job itself is saved, its payment ref is known to resolve.
+  if (job.provider_ref) {
+    await store.set(`ref:${job.provider_ref}`, job.id);
   }
+  await store.setJSON(`job:${job.id}`, job);
+}
+
+/** Saves the job unless the cloud copy is already as new, so a late writer cannot roll it back. */
+export async function ensureJobSynced(job: PrintJob): Promise<void> {
+  if (!isNetlifyBlobsEnabled()) return;
+  const remote = (await getJobsStore().get(`job:${job.id}`, {
+    type: "json",
+    consistency: "strong",
+  })) as PrintJob | null;
+  if (remote && shouldPreferRemoteJob(job, remote)) return;
+  await syncJobToNetlifyBlobs(job);
 }
 
 export function shouldPreferRemoteJob(local: PrintJob, remote: PrintJob): boolean {
@@ -246,25 +281,19 @@ export async function hydrateJobIntoSqlite(
   const local = getJobById(db, id);
   if (!isNetlifyBlobsEnabled()) return local;
 
-  try {
-    const store = getJobsStore();
-    const remote = (await store.get(`job:${id}`, {
-      type: "json",
-      consistency: "strong",
-    })) as PrintJob | null;
-    if (!remote) return local;
+  const remote = (await getJobsStore().get(`job:${id}`, {
+    type: "json",
+    consistency: "strong",
+  })) as PrintJob | null;
+  if (!remote) return local;
 
-    if (!local || shouldPreferRemoteJob(local, remote)) {
-      upsertJobRecord(db, remote);
-      await ensureLocalFileIfPresent(remote);
-      return getJobById(db, id);
-    }
-
-    return local;
-  } catch (err) {
-    console.warn("[kiosk] Netlify Blobs hydrate failed:", err);
-    return local;
+  if (!local || shouldPreferRemoteJob(local, remote)) {
+    upsertJobRecord(db, remote);
+    await ensureLocalFileIfPresent(remote);
+    return getJobById(db, id);
   }
+
+  return local;
 }
 
 export async function hydrateJobByRefIntoSqlite(
@@ -278,18 +307,11 @@ export async function hydrateJobByRefIntoSqlite(
     return await hydrateJobIntoSqlite(db, local.id);
   }
 
-  try {
-    const store = getJobsStore();
-    const mappedId = (await store.get(`ref:${ref}`, {
-      type: "text",
-      consistency: "strong",
-    })) as string | null;
-    const targetId = mappedId?.trim() || ref;
-    return await hydrateJobIntoSqlite(db, targetId);
-  } catch (err) {
-    console.warn("[kiosk] Netlify Blobs ref hydrate failed:", err);
-    return local;
-  }
+  const mappedId = (await getJobsStore().get(`ref:${ref}`, {
+    type: "text",
+    consistency: "strong",
+  })) as string | null;
+  return hydrateJobIntoSqlite(db, mappedId?.trim() || ref);
 }
 
 export async function savePdfToNetlifyBlobs(

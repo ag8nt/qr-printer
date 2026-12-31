@@ -2,11 +2,12 @@ import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { ensureExpirySweeper, sweepExpiredJobs } from "@/lib/expiry";
 import { getEffectivePrinterHealth } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+async function handleGet() {
   const t0 = Date.now();
   const config = getConfig();
   ensureExpirySweeper();
@@ -38,3 +39,5 @@ export async function GET() {
     printer,
   });
 }
+
+export const GET = withStorageGuard(handleGet);

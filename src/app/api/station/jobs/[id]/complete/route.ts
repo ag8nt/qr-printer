@@ -3,11 +3,12 @@ import { getConfig } from "@/lib/config";
 import { getDb, toPublicJob } from "@/lib/db";
 import { verifyAgentBearer } from "@/lib/station-auth";
 import { completeRemotePrintJob } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(
+async function handlePost(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -45,3 +46,5 @@ export async function POST(
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+
+export const POST = withStorageGuard(handlePost);

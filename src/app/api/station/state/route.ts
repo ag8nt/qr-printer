@@ -7,13 +7,16 @@ import {
   getQueuedPrintJobs,
   getStationState,
   isStationOnline,
-  saveStationState,
+  needsOperatorAttention,
+  updateStationSettings,
+  type StationSettings,
 } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(req: Request) {
+async function handleGet(req: Request) {
   const config = getConfig();
   if (!verifyStationSessionCookie(req, config)) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
@@ -31,6 +34,7 @@ export async function GET(req: Request) {
       queue: queue.map((j, idx) => ({
         ...toPublicJob(j),
         queuePosition: idx + 1,
+        needsAttention: needsOperatorAttention(j, station),
       })),
       agentSecret: config.agentSecret,
     },
@@ -38,7 +42,7 @@ export async function GET(req: Request) {
   );
 }
 
-export async function PATCH(req: Request) {
+async function handlePatch(req: Request) {
   const config = getConfig();
   if (!verifyStationSessionCookie(req, config)) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
@@ -54,23 +58,26 @@ export async function PATCH(req: Request) {
     return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   }
 
-  const station = await getStationState(config);
+  const patch: StationSettings = {};
 
   if (body.driverMode === "test" || body.driverMode === "remote") {
-    station.driverMode = body.driverMode;
+    patch.driverMode = body.driverMode;
   }
 
   if (typeof body.activePrinter === "string") {
     const trimmed = body.activePrinter.trim();
-    station.activePrinter = trimmed || null;
+    patch.activePrinter = trimmed || null;
   } else if (body.activePrinter === null) {
-    station.activePrinter = null;
+    patch.activePrinter = null;
   }
 
-  await saveStationState(station, config);
+  const station = await updateStationSettings(config, patch);
 
   return NextResponse.json(
     { station, online: isStationOnline(station) },
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+
+export const GET = withStorageGuard(handleGet);
+export const PATCH = withStorageGuard(handlePatch);

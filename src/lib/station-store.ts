@@ -12,6 +12,7 @@ import {
 import { safeDeleteFile } from "./files";
 import {
   deletePdfFromNetlifyBlobs,
+  ensureJobSynced,
   hydrateJobIntoSqlite,
   isNetlifyBlobsEnabled,
   openNetlifyBlobStore,
@@ -19,9 +20,12 @@ import {
   syncJobToNetlifyBlobs,
 } from "./netlify-blobs-sync";
 import { checkPrinterHealth, type PrinterHealth } from "./printer";
+import { StorageUnavailableError, withStorageRetry } from "./storage-errors";
 
 const STATION_STORE = "kiosk-station-v1";
 const STATION_KEY = "station:default";
+// Operator choices live apart from the heartbeat, which the agent rewrites every poll.
+const SETTINGS_KEY = "station:settings";
 const QUEUE_PREFIX = "queue/";
 const HEARTBEAT_TTL_MS = 20_000;
 const LEASE_DURATION_MS = 90_000;
@@ -54,6 +58,11 @@ export interface StationState {
   recentJobs: StationJobSummary[];
 }
 
+export interface StationSettings {
+  driverMode?: StationDriverMode;
+  activePrinter?: string | null;
+}
+
 export interface QueueEntry {
   key: string;
   jobId: string;
@@ -79,8 +88,42 @@ function getStationStore() {
   return openNetlifyBlobStore(STATION_STORE);
 }
 
-function localStationFile(config: KioskConfig): string {
-  return path.join(config.dataDir, "station-state.json");
+function localStationFile(config: KioskConfig, key: string): string {
+  return path.join(
+    config.dataDir,
+    key === SETTINGS_KEY ? "station-settings.json" : "station-state.json",
+  );
+}
+
+/** Returns null only when the document does not exist; a failed read throws. */
+async function readStationDoc<T>(config: KioskConfig, key: string): Promise<T | null> {
+  if (isNetlifyBlobsEnabled()) {
+    return (await getStationStore().get(key, {
+      type: "json",
+      consistency: "strong",
+    })) as T | null;
+  }
+  return withStorageRetry(`read ${key}`, async () => {
+    try {
+      return JSON.parse(await fs.readFile(localStationFile(config, key), "utf8")) as T;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw err;
+    }
+  });
+}
+
+async function writeStationDoc(
+  config: KioskConfig,
+  key: string,
+  value: unknown,
+): Promise<void> {
+  if (isNetlifyBlobsEnabled()) {
+    await getStationStore().setJSON(key, value);
+    return;
+  }
+  await fs.mkdir(config.dataDir, { recursive: true });
+  await fs.writeFile(localStationFile(config, key), JSON.stringify(value, null, 2), "utf8");
 }
 
 function toJobSummary(job: PrintJob): StationJobSummary {
@@ -107,67 +150,44 @@ export function isStationOnline(
   return Number.isFinite(ts) && nowMs - ts <= HEARTBEAT_TTL_MS;
 }
 
+/** Throws StorageUnavailableError on a failed read: defaults would mean "test" mode. */
 export async function getStationState(config: KioskConfig): Promise<StationState> {
-  const fallback = defaultStationState(config);
+  const [saved, settings] = await Promise.all([
+    readStationDoc<Partial<StationState>>(config, STATION_KEY),
+    readStationDoc<StationSettings>(config, SETTINGS_KEY),
+  ]);
+  const state: StationState = { ...defaultStationState(config), ...saved };
+  if (!Array.isArray(state.availablePrinters)) state.availablePrinters = [];
+  if (!Array.isArray(state.recentJobs)) state.recentJobs = [];
 
-  if (isNetlifyBlobsEnabled()) {
-    try {
-      const store = getStationStore();
-      const saved = (await store.get(STATION_KEY, {
-        type: "json",
-        consistency: "strong",
-      })) as Partial<StationState> | null;
-      if (!saved) return fallback;
-      return {
-        ...fallback,
-        ...saved,
-        availablePrinters: Array.isArray(saved.availablePrinters)
-          ? saved.availablePrinters
-          : [],
-        recentJobs: Array.isArray(saved.recentJobs) ? saved.recentJobs : [],
-      };
-    } catch {
-      return fallback;
-    }
+  if (settings?.driverMode) state.driverMode = settings.driverMode;
+  if (
+    settings?.activePrinter &&
+    (state.availablePrinters.length === 0 ||
+      state.availablePrinters.includes(settings.activePrinter))
+  ) {
+    state.activePrinter = settings.activePrinter;
   }
-
-  try {
-    const raw = await fs.readFile(localStationFile(config), "utf8");
-    const saved = JSON.parse(raw) as Partial<StationState>;
-    return {
-      ...fallback,
-      ...saved,
-      availablePrinters: Array.isArray(saved.availablePrinters)
-        ? saved.availablePrinters
-        : [],
-      recentJobs: Array.isArray(saved.recentJobs) ? saved.recentJobs : [],
-    };
-  } catch {
-    return fallback;
-  }
+  return state;
 }
 
 export async function saveStationState(
   state: StationState,
   config: KioskConfig,
 ): Promise<void> {
-  if (isNetlifyBlobsEnabled()) {
-    const store = getStationStore();
-    await store.setJSON(STATION_KEY, state);
-    return;
-  }
-
-  await fs.mkdir(config.dataDir, { recursive: true });
-  await fs.writeFile(
-    localStationFile(config),
-    JSON.stringify(state, null, 2),
-    "utf8",
-  );
+  await writeStationDoc(config, STATION_KEY, state);
 }
 
-export async function getEffectivePrinterHealth(
+export async function updateStationSettings(
   config: KioskConfig,
-): Promise<PrinterHealth> {
+  patch: StationSettings,
+): Promise<StationState> {
+  const current = await readStationDoc<StationSettings>(config, SETTINGS_KEY);
+  await writeStationDoc(config, SETTINGS_KEY, { ...current, ...patch });
+  return getStationState(config);
+}
+
+async function readPrinterHealth(config: KioskConfig): Promise<PrinterHealth> {
   if (config.printerDriver === "sumatra" || config.printerDriver === "lp") {
     return checkPrinterHealth(config);
   }
@@ -193,6 +213,56 @@ export async function getEffectivePrinterHealth(
     driver: "test",
     printerName: state.activePrinter || config.printerName,
   };
+}
+
+/** For display and pre-payment checks: an unreadable station counts as offline. */
+export async function getEffectivePrinterHealth(
+  config: KioskConfig,
+): Promise<PrinterHealth> {
+  try {
+    return await readPrinterHealth(config);
+  } catch (err) {
+    if (!(err instanceof StorageUnavailableError)) throw err;
+    return {
+      online: false,
+      driver: "unavailable",
+      printerName: config.printerName,
+      reason: "Printer status is temporarily unavailable. Try again in a moment.",
+    };
+  }
+}
+
+/** For paid jobs: throws rather than guessing where a job should print. */
+export async function isRemoteStation(config: KioskConfig): Promise<boolean> {
+  return (await readPrinterHealth(config)).driver === "remote";
+}
+
+/** A job left in PRINTING without a live lease: the agent stopped before reporting back. */
+export function needsOperatorAttention(
+  job: PrintJob,
+  state: StationState,
+  nowMs: number = Date.now(),
+): boolean {
+  if (job.state !== "PRINTING") return false;
+  const leaseLive =
+    state.activeJobId === job.id &&
+    state.activeLeaseExpiresAt !== null &&
+    Date.parse(state.activeLeaseExpiresAt) > nowMs;
+  return !leaseLive;
+}
+
+/** Saves a confirmed payment and queues it. Safe to repeat after a partial failure. */
+export async function persistPaidJob(
+  db: DatabaseSync,
+  job: PrintJob,
+  remoteStation: boolean,
+): Promise<PrintJob> {
+  await ensureJobSynced(getJobById(db, job.id) ?? job);
+  const latest = (await hydrateJobIntoSqlite(db, job.id)) ?? job;
+  if (remoteStation && latest.state === "PAID") {
+    await enqueueRemoteQueueJob(latest);
+  }
+  return latest;
 }
 
 export async function enqueueRemoteQueueJob(job: PrintJob): Promise<void> {
@@ -234,10 +304,12 @@ export async function getQueuedPrintJobs(
       seen.add(jobId);
 
       const job = await hydrateJobIntoSqlite(db, jobId);
-      if (!job || (job.state !== "PAID" && job.state !== "PRINTING")) {
+      if (!job || job.state === "DONE" || job.state === "EXPIRED" || job.state === "FAILED_REFUND") {
         await store.delete(item.key).catch(() => undefined);
         continue;
       }
+      // Queued but not visibly paid yet: skip it, never drop it.
+      if (job.state !== "PAID" && job.state !== "PRINTING") continue;
       jobs.push(job);
     }
 
@@ -257,9 +329,15 @@ export async function getJobQueuePosition(
   db: DatabaseSync,
   jobId: string,
 ): Promise<number | null> {
-  const queue = await getQueuedPrintJobs(db);
-  const idx = queue.findIndex((j) => j.id === jobId);
-  return idx >= 0 ? idx + 1 : null;
+  try {
+    const queue = await getQueuedPrintJobs(db);
+    const idx = queue.findIndex((j) => j.id === jobId);
+    return idx >= 0 ? idx + 1 : null;
+  } catch (err) {
+    // Display-only: a missing position must not fail a payment or status request.
+    if (err instanceof StorageUnavailableError) return null;
+    throw err;
+  }
 }
 
 export async function claimNextPrintJob(
@@ -329,10 +407,20 @@ export async function claimNextPrintJob(
   if (updatedJob) {
     state.activeJobId = updatedJob.id;
     state.activeLeaseExpiresAt = new Date(nowMs + LEASE_DURATION_MS).toISOString();
-    await syncJobToNetlifyBlobs(updatedJob);
+    try {
+      await syncJobToNetlifyBlobs(updatedJob);
+    } catch (err) {
+      upsertJobRecord(db, nextPaid);
+      throw err;
+    }
   }
 
-  await saveStationState(state, config);
+  try {
+    await saveStationState(state, config);
+  } catch (err) {
+    // The job is already claimed, so the agent must still receive it.
+    if (!(err instanceof StorageUnavailableError)) throw err;
+  }
   return { station: state, job: updatedJob };
 }
 
@@ -364,12 +452,11 @@ export async function completeRemotePrintJob(
     });
   }
 
+  const finalJob = getJobById(db, existing.id) ?? existing;
+  await syncJobToNetlifyBlobs(finalJob);
   await safeDeleteFile(existing.file_path);
   await deletePdfFromNetlifyBlobs(existing.id);
   await removeQueueEntriesForJob(existing.id);
-
-  const finalJob = getJobById(db, existing.id) ?? existing;
-  await syncJobToNetlifyBlobs(finalJob);
 
   const state = await getStationState(config);
   if (state.activeJobId === existing.id) {
@@ -411,7 +498,8 @@ export async function operateQueuedJob(
       await saveStationState(state, config);
       return updated;
     }
-    return job;
+    // Repeats a requeue whose save or enqueue failed halfway.
+    return job.state === "PAID" ? persistPaidJob(db, job, true) : job;
   }
 
   return completeRemotePrintJob(db, config, {
@@ -435,6 +523,8 @@ export async function readJobPdfBytes(
   if (blobBytes && blobBytes.byteLength > 0) {
     return { job, bytes: blobBytes };
   }
+  // In the cloud the local file may be a blank placeholder, so never print it.
+  if (isNetlifyBlobsEnabled()) return null;
 
   if (job.file_path) {
     try {

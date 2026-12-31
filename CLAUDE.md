@@ -23,7 +23,9 @@ There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switche
      - `kiosk-jobs-v1/job-<id>` — job JSON state
      - `kiosk-jobs-v1/ref-<providerRef>` — Razorpay `order_id` -> `job.id` index
      - `kiosk-jobs-v1/pdf-<id>` — temporary uploaded PDF bytes (deleted immediately on completion or expiry)
-     - `kiosk-station-v1/station-default` — `/station` driver mode (`test` | `remote`), active printer, heartbeat, recent jobs
+     - `kiosk-station-v1/station-default` — `/station` agent heartbeat, detected printers, active lease, recent jobs
+     - `kiosk-station-v1/station-settings` — operator choices (driver mode, printer); separate so agent polls cannot overwrite them
+     - `kiosk-station-v1/auth/<client>_<ts>_<uuid>` — PIN attempts (5 per client per 15 min)
      - `kiosk-station-v1/queue/<paidAt>_<id>` — FIFO queue entries for physical printing
    - Per-container SQLite cache: `/tmp/kiosk-data/kiosk.db` (`node:sqlite`). Every read refreshes from cloud Blob via `hydrateJobIntoSqlite` + `shouldPreferRemoteJob` so warm Lambda containers never serve stale rows.
 2. **Netlify:**
@@ -37,11 +39,13 @@ There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switche
 - `src/lib/config.ts` — Environment config, `isServerlessRuntime()` (Vercel/Netlify/Lambda), 4 MB serverless upload cap.
 - `src/lib/db.ts` — SQLite `jobs` table schema, CRUD, `upsertJobRecord`.
 - `src/lib/netlify-blobs-sync.ts` — Unified `CloudBlobStore` adapter (Vercel Private Blob + Netlify Blobs), `hydrateJobIntoSqlite`, `hydrateJobByRefIntoSqlite`, `shouldPreferRemoteJob`, PDF read/write/delete.
+- `src/lib/storage-errors.ts` — `StorageUnavailableError`, retries, and `withStorageGuard` (route wrapper returning a retryable 503).
+- `src/lib/pin-rate-limit.ts` — Station PIN attempt limit.
 - `src/lib/expiry.ts` — `sweepExpiredJobs` (checks cloud Blob before expiring/deleting so stale containers never drop a paid job's PDF).
 - `src/lib/station-auth.ts` — Timing-safe PIN verification, HMAC-SHA256 `HttpOnly` session cookie (`kiosk_station_session`), agent Bearer token verification.
 - `src/lib/station-store.ts` — Station state, 20s heartbeat online check, strict FIFO remote queue (`enqueueRemoteQueueJob`, `getQueuedPrintJobs`, `claimNextPrintJob` with 90s lease lock, `completeRemotePrintJob`, `operateQueuedJob`).
 - `src/lib/payment-processor.ts` — Payment state machine (`AWAITING_PAYMENT` -> `PAID`), amount verification, idempotency, optional `skipLocalExecution` for remote station queue.
-- `src/app/api/create-order/route.ts` & `src/app/api/verify-payment/route.ts` — Razorpay Standard Checkout order creation & HMAC-SHA256 signature verification. **Important:** always `syncJobToNetlifyBlobs(latestJob)` *before* `enqueueRemoteQueueJob(latestJob)` to prevent queue-vs-job race conditions.
+- `src/app/api/create-order/route.ts` & `src/app/api/verify-payment/route.ts` — Razorpay Standard Checkout order creation & HMAC-SHA256 signature verification. **Important:** after a confirmed payment call `persistPaidJob`, which saves the job *before* queueing it and is safe to repeat.
 - `src/app/api/station/**` — Station auth (`auth`), dashboard state/settings (`state`), agent polling (`poll`), PDF download (`jobs/[id]/pdf`), completion (`jobs/[id]/complete`), and operator actions (`jobs/[id]/action`).
 - `src/components/kiosk-app.tsx` — 6-step mobile UI (ElevenLabs aesthetic, `QuantityRuler`, PDF/image preview via `public/pdf.worker.min.mjs`, live `queuePosition`).
 - `src/components/station-panel.tsx` & `src/app/station/page.tsx` — PIN-protected operator dashboard (`test` vs `remote` mode, printer picker, queue controls, agent command reveal/copy).
@@ -51,13 +55,15 @@ There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switche
 
 1. **Secrets:** Never hardcode, log, commit, or expose in client bundles: `RAZORPAY_KEY_SECRET`, `KIOSK_AGENT_SECRET`, `KIOSK_STATION_PIN`, `BLOB_READ_WRITE_TOKEN`, `VERCEL_OIDC_TOKEN`. Keep `.env*` gitignored.
 2. **Serverless consistency:** Always read/mutate jobs through `hydrateJobIntoSqlite` / `hydrateJobByRefIntoSqlite`, sync updated jobs to Blob (`syncJobToNetlifyBlobs`), and sync `PAID` state before enqueuing into `queue/`.
-3. **Privacy:** Always delete uploaded PDFs (disk + cloud Blob) immediately after printing or expiration.
-4. **Windows PowerShell 5.1:** This machine uses Windows PowerShell 5.1 (avoid bash `&&` chaining; use `;` and `$LASTEXITCODE`).
+3. **Storage failures:** Never swallow a cloud read/write error or substitute defaults for paid jobs. Let `StorageUnavailableError` reach `withStorageGuard`, and use `isRemoteStation` (throws) rather than `getEffectivePrinterHealth` (display only) after payment.
+4. **Privacy:** Always delete uploaded PDFs (disk + cloud Blob) immediately after printing or expiration.
+5. **Test fixtures:** The GitHub repo is public. Never put a real PIN or key in tests.
+6. **Windows PowerShell 5.1:** This machine uses Windows PowerShell 5.1 (avoid bash `&&` chaining; use `;` and `$LASTEXITCODE`).
 
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (12 tests), lint, and production build
+# Typecheck, unit tests (24 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

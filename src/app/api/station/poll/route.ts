@@ -4,11 +4,12 @@ import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { verifyAgentBearer } from "@/lib/station-auth";
 import { claimNextPrintJob } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   if (!verifyAgentBearer(req, config)) {
     return NextResponse.json({ error: "Unauthorized agent token." }, { status: 401 });
@@ -56,3 +57,5 @@ export async function POST(req: Request) {
     { headers: { "Cache-Control": "no-store" } },
   );
 }
+
+export const POST = withStorageGuard(handlePost);

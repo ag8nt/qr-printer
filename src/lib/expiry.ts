@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getDb, getJobById, type PrintJob } from "./db";
+import { getDb, getJobById, upsertJobRecord, type PrintJob } from "./db";
 import { safeDeleteFile } from "./files";
 import {
   deletePdfFromNetlifyBlobs,
@@ -7,6 +7,7 @@ import {
   isNetlifyBlobsEnabled,
   syncJobToNetlifyBlobs,
 } from "./netlify-blobs-sync";
+import { StorageUnavailableError } from "./storage-errors";
 
 const UNPAID_STATES = new Set(["UPLOADED", "QUOTED", "AWAITING_PAYMENT"]);
 
@@ -29,15 +30,20 @@ export async function sweepExpiredJobs(
   let expiredCount = 0;
 
   for (const row of expired) {
+    let fresh: PrintJob | null = null;
     if (isNetlifyBlobsEnabled()) {
-      const fresh = await hydrateJobIntoSqlite(db, row.id);
+      try {
+        fresh = await hydrateJobIntoSqlite(db, row.id);
+      } catch (err) {
+        // Unknown cloud state: the job may be paid, so leave it for the next sweep.
+        if (err instanceof StorageUnavailableError) continue;
+        throw err;
+      }
       if (!fresh || !UNPAID_STATES.has(fresh.state) || fresh.expires_at > nowIso) {
         continue;
       }
     }
 
-    await safeDeleteFile(row.file_path);
-    await deletePdfFromNetlifyBlobs(row.id);
     db.prepare(
       `UPDATE jobs
        SET state = 'EXPIRED',
@@ -49,8 +55,16 @@ export async function sweepExpiredJobs(
 
     const expiredJob = getJobById(db, row.id);
     if (expiredJob) {
-      await syncJobToNetlifyBlobs(expiredJob);
+      try {
+        await syncJobToNetlifyBlobs(expiredJob);
+      } catch (err) {
+        if (!(err instanceof StorageUnavailableError)) throw err;
+        if (fresh) upsertJobRecord(db, fresh);
+        continue;
+      }
     }
+    await safeDeleteFile(row.file_path);
+    await deletePdfFromNetlifyBlobs(row.id);
     expiredCount += 1;
   }
 

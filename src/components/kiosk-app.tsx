@@ -201,6 +201,24 @@ function buildStatusSteps(
   ];
 }
 
+/** The customer has already paid, so outages are retried; throws if none succeed. */
+async function postWithRetry(url: string, body: unknown): Promise<Response> {
+  for (const delayMs of [1000, 2000, 4000, 8000, 0]) {
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (res.status < 500) return res;
+    } catch {
+      // Network drop: retry below.
+    }
+    if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw new Error("Server unreachable");
+}
+
 export default function KioskApp() {
   const [step, setStep] = useState<Step>(1);
   const [health, setHealth] = useState<HealthPayload>(DEFAULT_HEALTH);
@@ -443,15 +461,11 @@ export default function KioskApp() {
           setBusy(true);
           setError(null);
           try {
-            const verifyRes = await fetch("/api/verify-payment", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                jobId: params.jobId,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_signature: response.razorpay_signature,
-              }),
+            const verifyRes = await postWithRetry("/api/verify-payment", {
+              jobId: params.jobId,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_signature: response.razorpay_signature,
             });
             const verifyData = (await verifyRes.json()) as {
               ok?: boolean;
@@ -468,7 +482,9 @@ export default function KioskApp() {
             }
             setStep(6);
           } catch {
-            setError("Network error while verifying payment.");
+            setError(
+              `Payment ${response.razorpay_payment_id} went through, but we could not confirm it yet. Do not pay again; show this to the kiosk desk.`,
+            );
           } finally {
             setBusy(false);
           }

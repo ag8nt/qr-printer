@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "tsx --test src/lib/__tests__/kiosk.test.ts",
+    "test": "tsx --test \"src/lib/__tests__/*.test.ts\"",
     "agent": "node agent/kiosk-agent.mjs"
   },
   "dependencies": {

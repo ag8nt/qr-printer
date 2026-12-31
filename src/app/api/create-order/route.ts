@@ -2,13 +2,18 @@ import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { getDb, setJobAwaitingPayment, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
-import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import {
+  ensureJobSynced,
+  hydrateJobIntoSqlite,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 import { createRazorpayOrder, RazorpayOrderError } from "@/lib/payments/razorpay-provider";
+import { StorageUnavailableError, withStorageGuard } from "@/lib/storage-errors";
 import { getEffectivePrinterHealth } from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   const db = getDb();
   await sweepExpiredJobs(db);
@@ -66,6 +71,7 @@ export async function POST(req: Request) {
 
     // Reuse existing Razorpay order if already created for the same quoted amount
     if (job.state === "AWAITING_PAYMENT" && job.provider === "razorpay" && job.provider_ref) {
+      await ensureJobSynced(job);
       return NextResponse.json({
         order_id: job.provider_ref,
         amount: job.amount_paise,
@@ -108,6 +114,7 @@ export async function POST(req: Request) {
         job: toPublicJob(updated),
       });
     } catch (err) {
+      if (err instanceof StorageUnavailableError) throw err;
       if (err instanceof RazorpayOrderError) {
         return NextResponse.json({ error: err.message }, { status: err.statusCode });
       }
@@ -152,3 +159,5 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export const POST = withStorageGuard(handlePost);

@@ -14,9 +14,11 @@ import {
   syncJobToNetlifyBlobs,
 } from "@/lib/netlify-blobs-sync";
 
+import { StorageUnavailableError, withStorageGuard } from "@/lib/storage-errors";
+
 export const runtime = "nodejs";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   ensureExpirySweeper();
   const db = getDb();
@@ -67,6 +69,7 @@ export async function POST(req: Request) {
 
     return NextResponse.json({ job: toPublicJob(job) }, { status: 201 });
   } catch (err) {
+    if (err instanceof StorageUnavailableError) throw err;
     if (err instanceof FileValidationError) {
       return NextResponse.json({ error: err.message }, { status: 400 });
     }
@@ -77,3 +80,5 @@ export async function POST(req: Request) {
     );
   }
 }
+
+export const POST = withStorageGuard(handlePost);

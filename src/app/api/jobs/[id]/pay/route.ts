@@ -2,13 +2,18 @@ import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { getDb, setJobAwaitingPayment, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
-import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import {
+  ensureJobSynced,
+  hydrateJobIntoSqlite,
+  syncJobToNetlifyBlobs,
+} from "@/lib/netlify-blobs-sync";
 import { getPaymentProvider } from "@/lib/payments";
+import { StorageUnavailableError, withStorageGuard } from "@/lib/storage-errors";
 import { getEffectivePrinterHealth } from "@/lib/station-store";
 
 export const runtime = "nodejs";
 
-export async function POST(
+async function handlePost(
   _req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -34,6 +39,7 @@ export async function POST(
     );
   }
   if (existing.state === "AWAITING_PAYMENT" && existing.upi_link) {
+    await ensureJobSynced(existing);
     return NextResponse.json({ job: toPublicJob(existing) });
   }
   if (existing.state !== "QUOTED" && existing.state !== "AWAITING_PAYMENT") {
@@ -80,6 +86,7 @@ export async function POST(
 
     return NextResponse.json({ job: toPublicJob(updated) });
   } catch (err) {
+    if (err instanceof StorageUnavailableError) throw err;
     console.error("[kiosk] Payment creation failed:", err);
     return NextResponse.json(
       {
@@ -90,3 +97,5 @@ export async function POST(
     );
   }
 }
+
+export const POST = withStorageGuard(handlePost);

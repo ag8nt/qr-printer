@@ -8,10 +8,11 @@ import {
 } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { hydrateJobIntoSqlite, syncJobToNetlifyBlobs } from "@/lib/netlify-blobs-sync";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 
-export async function POST(
+async function handlePost(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -63,3 +64,5 @@ export async function POST(
     ratePerPagePaise: color ? config.pricingColorPaise : config.pricingBwPaise,
   });
 }
+
+export const POST = withStorageGuard(handlePost);

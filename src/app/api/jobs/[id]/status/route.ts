@@ -3,11 +3,12 @@ import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { hydrateJobIntoSqlite } from "@/lib/netlify-blobs-sync";
 import { getJobQueuePosition } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(
+async function handleGet(
   _req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -27,3 +28,5 @@ export async function GET(
 
   return NextResponse.json({ job: toPublicJob(job), queuePosition });
 }
+
+export const GET = withStorageGuard(handleGet);

@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
+import { registerPinAttempt } from "@/lib/pin-rate-limit";
 import {
   buildStationCookieHeader,
   signStationSessionToken,
   verifyStationPin,
   verifyStationSessionCookie,
 } from "@/lib/station-auth";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +21,7 @@ export async function GET(req: Request) {
   );
 }
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   if (!config.stationPin) {
     return NextResponse.json(
@@ -36,9 +38,18 @@ export async function POST(req: Request) {
   }
 
   const pin = typeof body.pin === "string" ? body.pin : "";
+  const attempt = await registerPinAttempt(req, config);
+  if (!attempt.allowed) {
+    const minutes = Math.ceil(attempt.retryAfterSec / 60);
+    return NextResponse.json(
+      { error: `Too many PIN attempts. Try again in ${minutes} min.` },
+      { status: 429, headers: { "Retry-After": String(attempt.retryAfterSec) } },
+    );
+  }
   if (!verifyStationPin(pin, config)) {
     return NextResponse.json({ error: "Incorrect station PIN." }, { status: 401 });
   }
+  await attempt.clear();
 
   const token = signStationSessionToken(config);
   if (!token) {
@@ -70,3 +81,5 @@ export async function DELETE() {
     },
   );
 }
+
+export const POST = withStorageGuard(handlePost);

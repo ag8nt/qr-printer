@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { getConfig, isServerlessRuntime } from "@/lib/config";
-import { getDb, getJobById, toPublicJob } from "@/lib/db";
+import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import {
   deletePdfFromNetlifyBlobs,
@@ -11,14 +11,15 @@ import {
 import { processVerifiedConfirmation } from "@/lib/payment-processor";
 import { verifyRazorpayCheckoutSignature } from "@/lib/payments/razorpay-provider";
 import {
-  enqueueRemoteQueueJob,
-  getEffectivePrinterHealth,
+  isRemoteStation,
+  persistPaidJob,
   getJobQueuePosition,
 } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 
-export async function POST(req: Request) {
+async function handlePost(req: Request) {
   const config = getConfig();
   const db = getDb();
   await sweepExpiredJobs(db);
@@ -85,8 +86,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, verified: true });
   }
 
-  const printer = await getEffectivePrinterHealth(config);
-  const remoteStation = printer.driver === "remote";
+  const remoteStation = await isRemoteStation(config);
 
   const { outcome, printPromise } = processVerifiedConfirmation(
     db,
@@ -105,11 +105,7 @@ export async function POST(req: Request) {
         await printPromise;
         await deletePdfFromNetlifyBlobs(outcome.job.id);
       }
-      const latestJob = getJobById(db, outcome.job.id) ?? outcome.job;
-      await syncJobToNetlifyBlobs(latestJob);
-      if (remoteStation && outcome.status === "paid") {
-        await enqueueRemoteQueueJob(latestJob);
-      }
+      const latestJob = await persistPaidJob(db, outcome.job, remoteStation);
       const queuePosition =
         latestJob.state === "PAID" || latestJob.state === "PRINTING"
           ? await getJobQueuePosition(db, latestJob.id)
@@ -141,3 +137,5 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Job not found." }, { status: 404 });
   }
 }
+
+export const POST = withStorageGuard(handlePost);

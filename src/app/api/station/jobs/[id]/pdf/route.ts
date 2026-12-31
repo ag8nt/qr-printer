@@ -3,11 +3,12 @@ import { getConfig } from "@/lib/config";
 import { getDb } from "@/lib/db";
 import { verifyAgentBearer } from "@/lib/station-auth";
 import { readJobPdfBytes } from "@/lib/station-store";
+import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(
+async function handleGet(
   req: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -35,3 +36,5 @@ export async function GET(
     },
   });
 }
+
+export const GET = withStorageGuard(handleGet);

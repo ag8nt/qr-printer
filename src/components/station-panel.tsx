@@ -25,6 +25,7 @@ import type { StationJobSummary, StationState } from "@/lib/station-store";
 
 interface QueuedJobItem extends PublicJobView {
   queuePosition: number;
+  needsAttention: boolean;
 }
 
 interface StationApiPayload {
@@ -508,6 +509,19 @@ export default function StationPanel() {
                             {q.state}
                           </span>
                         </div>
+
+                        {q.needsAttention ? (
+                          <p
+                            role="alert"
+                            className="mt-3 flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800"
+                          >
+                            <AlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                            <span>
+                              The print agent stopped before confirming this job. Check the
+                              printer tray: mark it done if it printed, or requeue it if not.
+                            </span>
+                          </p>
+                        ) : null}
 
                         <div className="mt-3 flex flex-wrap gap-2">
                           {q.state === "PRINTING" ? (
