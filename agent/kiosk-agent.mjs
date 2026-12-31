@@ -28,6 +28,7 @@ const SUMATRA_PATHS = [
 let sumatraPath = null;
 const DRY_RUN = process.argv.includes("--dry-run") || process.env.KIOSK_AGENT_DRY_RUN === "1";
 const POLL_MS = 5000;
+const HEARTBEAT_MS = 8000;
 
 if (!AGENT_SECRET) {
   console.error(
@@ -93,7 +94,53 @@ async function detectPrintersAndDriver() {
   return { driver: hasLp ? "lp" : null, printers };
 }
 
-async function printFile({ filePath, printerName, driver, copies, color }) {
+async function windowsPrintJobIds(printerName) {
+  const { stdout } = await execFileAsync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-Command",
+      "Get-PrintJob -PrinterName $env:KIOSK_PRINTER -ErrorAction Stop | ForEach-Object { $_.Id }",
+    ],
+    { timeout: 15_000, env: { ...process.env, KIOSK_PRINTER: printerName } },
+  );
+  return stdout.split(/\s+/).filter(Boolean);
+}
+
+/** SumatraPDF returns once Windows has the job; wait until the printer has taken all of it. */
+async function waitForWindowsPrint(printerName, earlierIds, sheets) {
+  const deadline = Date.now() + 5 * 60_000 + sheets * 20_000;
+  const warnAt = Date.now() + 60_000 + sheets * 15_000;
+  let warned = false;
+  for (;;) {
+    let pending;
+    try {
+      pending = (await windowsPrintJobIds(printerName)).filter((id) => !earlierIds.includes(id));
+    } catch {
+      console.warn("[agent] Could not read the Windows print queue; assuming the job printed.");
+      return;
+    }
+    if (pending.length === 0) return;
+    if (!warned && Date.now() > warnAt) {
+      warned = true;
+      console.warn("[agent] Still printing. Check the printer for paper, ink, or a jam.");
+    }
+    if (Date.now() > deadline) {
+      // Cancel it, so a refunded job does not print later when paper is added.
+      for (const id of pending) {
+        await execFileAsync(
+          "powershell.exe",
+          ["-NoProfile", "-Command", `Remove-PrintJob -PrinterName $env:KIOSK_PRINTER -ID ${Number(id)}`],
+          { timeout: 15_000, env: { ...process.env, KIOSK_PRINTER: printerName } },
+        ).catch(() => undefined);
+      }
+      throw new Error("The printer did not finish. Check paper, ink, or a jam.");
+    }
+    await sleep(2000);
+  }
+}
+
+async function printFile({ filePath, printerName, driver, copies, color, pages }) {
   if (DRY_RUN || driver === "test") {
     console.log(
       `[agent] Simulated print: ${copies}x ${color ? "colour" : "B&W"} -> "${printerName || "Test Spooler"}"`,
@@ -108,6 +155,7 @@ async function printFile({ filePath, printerName, driver, copies, color }) {
 
   if (driver === "sumatra") {
     const colorFlag = color ? "color" : "monochrome";
+    const earlierIds = await windowsPrintJobIds(printerName).catch(() => []);
     await execFileAsync(
       sumatraPath,
       [
@@ -120,6 +168,7 @@ async function printFile({ filePath, printerName, driver, copies, color }) {
       ],
       { timeout: 60_000 },
     );
+    await waitForWindowsPrint(printerName, earlierIds, pages * copies);
     return;
   }
 
@@ -195,6 +244,17 @@ async function processJob(job, station) {
     `[agent] Printing job ${job.id.slice(0, 8)}: "${job.originalName}" (${job.pages}p x ${job.copies}, ${job.color ? "Colour" : "B&W"})`,
   );
 
+  // Without this the kiosk would look offline to other students during a long print.
+  let heartbeat = Promise.resolve();
+  const heartbeatTimer = setInterval(() => {
+    heartbeat = authFetch("/api/station/poll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ busyJobId: job.id }),
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => undefined);
+  }, HEARTBEAT_MS);
+
   let result = { status: "DONE" };
   try {
     const pdfRes = await authFetchWithRetry(`/api/station/jobs/${job.id}/pdf`, {}, 5);
@@ -211,12 +271,15 @@ async function processJob(job, station) {
       driver,
       copies: job.copies,
       color: job.color,
+      pages: job.pages,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Print failed on station.";
     console.error(`[agent] Print failed for ${job.id.slice(0, 8)}:`, message);
     result = { status: "FAILED_REFUND", errorMessage: message };
   } finally {
+    clearInterval(heartbeatTimer);
+    await heartbeat;
     await fs.unlink(tmpFile).catch(() => undefined);
   }
   // Outside the try: a failed report must never turn a finished print into a refund.

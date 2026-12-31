@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { hydrateJobIntoSqlite } from "@/lib/netlify-blobs-sync";
-import { getJobQueuePosition } from "@/lib/station-store";
+import { getJobQueueStatus } from "@/lib/station-store";
 import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
@@ -21,12 +21,12 @@ async function handleGet(
     return NextResponse.json({ error: "Print job not found." }, { status: 404 });
   }
 
-  const queuePosition =
+  const queue =
     job.state === "PAID" || job.state === "PRINTING"
-      ? await getJobQueuePosition(db, job.id)
+      ? await getJobQueueStatus(db, job.id)
       : null;
 
-  return NextResponse.json({ job: toPublicJob(job), queuePosition });
+  return NextResponse.json({ job: toPublicJob(job), queue });
 }
 
 export const GET = withStorageGuard(handleGet);

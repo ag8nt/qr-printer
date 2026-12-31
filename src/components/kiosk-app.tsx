@@ -89,6 +89,43 @@ interface HealthPayload {
     printerName: string;
     reason?: string;
   };
+  queue?: { jobs: number; waitSeconds: number };
+}
+
+interface QueueStatus {
+  position: number;
+  etaSeconds: number;
+}
+
+function formatWait(seconds: number): string {
+  if (seconds < 60) return "Less than 1 min";
+  return `About ${Math.ceil(seconds / 60)} min`;
+}
+
+/** Shows a paid student their place in line and roughly how long is left. */
+function QueueCard({ queue, printing }: { queue: QueueStatus; printing: boolean }) {
+  const ahead = queue.position - 1;
+  return (
+    <div className="el-card p-5" role="status" aria-live="polite">
+      <div className="flex items-end justify-between gap-4">
+        <div>
+          <p className="text-xs text-zinc-500">Your number in line</p>
+          <p className="el-figure text-5xl">{queue.position}</p>
+        </div>
+        <div className="text-right">
+          <p className="text-xs text-zinc-500">Estimated time</p>
+          <p className="num text-lg font-semibold text-zinc-950">{formatWait(queue.etaSeconds)}</p>
+        </div>
+      </div>
+      <p className="mt-3 border-t border-zinc-200 pt-3 text-sm text-zinc-600">
+        {printing
+          ? "Your pages are printing now."
+          : ahead === 0
+            ? "You're next. Please stay near the printer."
+            : `${ahead} ${ahead === 1 ? "person is" : "people are"} ahead of you. Your place is saved.`}
+      </p>
+    </div>
+  );
 }
 
 const DEFAULT_HEALTH: HealthPayload = {
@@ -235,7 +272,7 @@ export default function KioskApp() {
   const [copiedVpa, setCopiedVpa] = useState<boolean>(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [showOptionsPreview, setShowOptionsPreview] = useState<boolean>(false);
-  const [queuePosition, setQueuePosition] = useState<number | null>(null);
+  const [queue, setQueue] = useState<QueueStatus | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -304,11 +341,11 @@ export default function KioskApp() {
         if (!res.ok || !active) return;
         const data = (await res.json()) as {
           job: PublicJobView;
-          queuePosition?: number | null;
+          queue?: QueueStatus | null;
         };
         if (!active) return;
         setJob(data.job);
-        setQueuePosition(data.queuePosition ?? null);
+        setQueue(data.queue ?? null);
         if (
           data.job.state === "PAID" ||
           data.job.state === "PRINTING" ||
@@ -324,7 +361,7 @@ export default function KioskApp() {
       }
     };
 
-    const intervalId = window.setInterval(poll, 2500);
+    const intervalId = window.setInterval(poll, 4000);
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
         void poll();
@@ -415,6 +452,8 @@ export default function KioskApp() {
       }
       setJob(data.job);
       setStep(4);
+      // Refresh the wait time and printer status shown before paying.
+      void loadHealth();
     } catch {
       setError("Network error while calculating price.");
     } finally {
@@ -593,7 +632,7 @@ export default function KioskApp() {
     setError(null);
     setShowQrFallback(true);
     setCopiedVpa(false);
-    setQueuePosition(null);
+    setQueue(null);
     setStep(1);
     void loadHealth();
   };
@@ -601,8 +640,8 @@ export default function KioskApp() {
   const ratePerPagePaise = color ? health.pricingColorPaise : health.pricingBwPaise;
   const maxMb = Math.round(health.maxFileBytes / (1024 * 1024));
   const statusSteps = useMemo(
-    () => buildStatusSteps(job, queuePosition),
-    [job, queuePosition],
+    () => buildStatusSteps(job, queue?.position ?? null),
+    [job, queue],
   );
 
   return (
@@ -1148,6 +1187,13 @@ export default function KioskApp() {
                     </dl>
                   </div>
 
+                  {health.queue && health.queue.jobs > 0 ? (
+                    <p className="el-surface-muted px-4 py-3 text-sm text-zinc-700" role="status">
+                      {health.queue.jobs} {health.queue.jobs === 1 ? "print is" : "prints are"} ahead
+                      of you. Wait: {formatWait(health.queue.waitSeconds).toLowerCase()}.
+                    </p>
+                  ) : null}
+
                   <p className="px-0.5 text-xs leading-relaxed text-zinc-500">
                     Uploaded files are permanently deleted right after printing or after 10 minutes if unpaid.
                   </p>
@@ -1326,14 +1372,16 @@ export default function KioskApp() {
                             ? "Print failed"
                             : job.state === "EXPIRED"
                               ? "Session expired"
-                              : "Printing your job"}
+                              : job.state === "PAID" && queue && queue.position > 1
+                                ? "You're in the queue"
+                                : "Printing your job"}
                       </h2>
                       <p className="text-sm text-zinc-500">
                         {job.state === "DONE"
                           ? "Collect your pages from the printer tray. Your uploaded file has been deleted."
                           : job.state === "FAILED_REFUND" || job.state === "EXPIRED"
                             ? job.errorMessage || "Your uploaded file has been deleted."
-                            : "Keep this page open while the printer finishes."}
+                            : "Keep this page open to follow your print."}
                       </p>
                     </div>
                     <StudioOrb
@@ -1341,6 +1389,10 @@ export default function KioskApp() {
                       active={job.state === "PAID" || job.state === "PRINTING"}
                     />
                   </div>
+
+                  {queue && (job.state === "PAID" || job.state === "PRINTING") ? (
+                    <QueueCard queue={queue} printing={job.state === "PRINTING"} />
+                  ) : null}
 
                   <div className="el-card p-4">
                     <AILoadingState steps={statusSteps} collapseWhenDone={false} />
@@ -1471,7 +1523,9 @@ export default function KioskApp() {
                 className="el-btn-primary w-full"
               >
                 {job?.state === "PAID" || job?.state === "PRINTING"
-                  ? "Printing in progress…"
+                  ? job.state === "PAID"
+                    ? "Waiting for the printer…"
+                    : "Printing in progress…"
                   : "Print another file"}
               </button>
             )}

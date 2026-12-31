@@ -57,12 +57,15 @@ async function handlePost(req: Request) {
         { ok: true, lateRefund: true, state: outcome.job.state },
         { status: 202 },
       );
+    // Genuine payments that a retry cannot fix. Acknowledge them: providers disable
+    // webhooks that keep failing. The log line is what the operator refunds from.
     case "amount_mismatch":
-      return NextResponse.json({ error: "Paid amount mismatch." }, { status: 400 });
     case "not_found":
-      return NextResponse.json({ error: "Job not found." }, { status: 404 });
     case "invalid_state":
-      return NextResponse.json({ error: "Job is not awaiting payment." }, { status: 409 });
+      console.error(
+        `[kiosk] Payment ${verified.paymentId} for ${verified.providerRef} not printed: ${outcome.status}`,
+      );
+      return NextResponse.json({ ok: true, ignored: outcome.status });
   }
 }
 

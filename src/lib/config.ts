@@ -102,7 +102,7 @@ export function getConfig(
     upiPayeeName: env.UPI_PAYEE_NAME || "Campus Print Kiosk",
     razorpayKeyId: (env.RAZORPAY_KEY_ID || "").trim(),
     razorpayKeySecret: (env.RAZORPAY_KEY_SECRET || "").trim(),
-    razorpayWebhookSecret: env.RAZORPAY_WEBHOOK_SECRET || "",
+    razorpayWebhookSecret: (env.RAZORPAY_WEBHOOK_SECRET || "").trim(),
     noxpayUrl: (env.NOXPAY_URL || "").replace(/\/+$/, ""),
     noxpayClientId: env.NOXPAY_CLIENT_ID || "",
     noxpayClientSecret: env.NOXPAY_CLIENT_SECRET || "",

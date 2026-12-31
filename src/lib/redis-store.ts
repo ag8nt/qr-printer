@@ -59,6 +59,10 @@ export function createRedisStore(storeName: string, env: Env = process.env): Clo
       if (type === "text") return value;
       return new Uint8Array(Buffer.from(value, "base64")).buffer;
     },
+    async getManyJSON(keys) {
+      const values = (await command("MGET", ...keys.map((key) => prefix + key))) as Array<string | null>;
+      return values.map((value) => (value === null ? null : JSON.parse(value)));
+    },
     async set(key, value) {
       await write(
         key,

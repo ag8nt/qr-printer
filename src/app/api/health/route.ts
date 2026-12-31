@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
+import { getDb } from "@/lib/db";
 import { ensureExpirySweeper, sweepExpiredJobs } from "@/lib/expiry";
-import { getEffectivePrinterHealth } from "@/lib/station-store";
+import { getEffectivePrinterHealth, getQueueSummary } from "@/lib/station-store";
 import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
@@ -13,7 +14,10 @@ async function handleGet() {
   ensureExpirySweeper();
   await sweepExpiredJobs();
   const t1 = Date.now();
-  const printer = await getEffectivePrinterHealth(config);
+  const [printer, queue] = await Promise.all([
+    getEffectivePrinterHealth(config),
+    getQueueSummary(getDb()),
+  ]);
   console.log("[kiosk-health]", {
     sweepMs: t1 - t0,
     printerMs: Date.now() - t1,
@@ -37,6 +41,7 @@ async function handleGet() {
     upiPayeeVpa: config.upiPayeeVpa,
     upiPayeeName: config.upiPayeeName,
     printer,
+    queue,
   });
 }
 

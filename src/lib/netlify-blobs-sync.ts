@@ -27,6 +27,8 @@ export interface CloudBlobStore {
     key: string,
     options: { type: "json" | "text" | "arrayBuffer"; consistency?: "strong" | "eventual" },
   ): Promise<unknown>;
+  /** Reads many JSON values in one request, where the backend supports it. */
+  getManyJSON?(keys: string[]): Promise<unknown[]>;
   set(key: string, value: string | Blob): Promise<unknown>;
   setJSON(key: string, value: unknown): Promise<unknown>;
   delete(key: string): Promise<void>;
@@ -181,6 +183,9 @@ export function openNetlifyBlobStore(name: string): CloudBlobStore {
     withStorageRetry(`${op} ${name}`, run);
   return {
     get: (key, options) => retry("get", () => store.get(key, options)),
+    getManyJSON: store.getManyJSON
+      ? (keys) => retry("getMany", () => store.getManyJSON!(keys))
+      : undefined,
     set: (key, value) => retry("set", () => store.set(key, value)),
     setJSON: (key, value) => retry("setJSON", () => store.setJSON(key, value)),
     delete: (key) => retry("delete", () => store.delete(key)),
@@ -288,6 +293,29 @@ export async function hydrateJobIntoSqlite(
     type: "json",
     consistency: "strong",
   })) as PrintJob | null;
+  return applyRemoteJob(db, id, remote);
+}
+
+/** Same as hydrating each job in turn, but one request where the backend allows it. */
+export async function hydrateJobsIntoSqlite(
+  db: DatabaseSync,
+  ids: string[],
+): Promise<Array<PrintJob | null>> {
+  if (ids.length === 0) return [];
+  const store = isNetlifyBlobsEnabled() ? getJobsStore() : null;
+  if (!store?.getManyJSON) {
+    return Promise.all(ids.map((id) => hydrateJobIntoSqlite(db, id)));
+  }
+  const remotes = (await store.getManyJSON(ids.map((id) => `job:${id}`))) as Array<PrintJob | null>;
+  return Promise.all(ids.map((id, i) => applyRemoteJob(db, id, remotes[i])));
+}
+
+async function applyRemoteJob(
+  db: DatabaseSync,
+  id: string,
+  remote: PrintJob | null,
+): Promise<PrintJob | null> {
+  const local = getJobById(db, id);
   if (!remote) return local;
 
   if (!local || shouldPreferRemoteJob(local, remote)) {

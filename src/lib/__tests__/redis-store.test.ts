@@ -24,6 +24,7 @@ const server = createServer((req, res) => {
     let result: unknown = "OK";
     if (args[0] === "SET") data.set(key, String(args[2]));
     if (args[0] === "GET") result = data.get(key) ?? null;
+    if (args[0] === "MGET") result = args.slice(1).map((k) => data.get(String(k)) ?? null);
     if (args[0] === "DEL") result = Number(data.delete(key));
     if (args[0] === "KEYS") result = [...data.keys()].filter((k) => k.startsWith(key.slice(0, -1)));
     res.end(JSON.stringify({ result }));
@@ -60,6 +61,7 @@ test("Redis store round-trips JSON, text, and binary PDFs, and expires private d
   assert.deepEqual(await store.get("job:1", { type: "json" }), { state: "PAID" });
   assert.equal(await store.get("ref:order_1", { type: "text" }), "1");
   assert.equal(await store.get("missing", { type: "json" }), null);
+  assert.deepEqual(await store.getManyJSON!(["missing", "job:1"]), [null, { state: "PAID" }]);
   assert.deepEqual(await store.list({ prefix: "job:" }), { blobs: [{ key: "job:1" }] });
   const pdfSet = commands.find((c) => c[0] === "SET" && c[1] === "jobs/pdf:1");
   assert.deepEqual(pdfSet?.slice(3), ["EX", 86400]);

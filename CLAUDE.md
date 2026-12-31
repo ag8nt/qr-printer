@@ -63,7 +63,7 @@ Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/li
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (29 tests), lint, and production build
+# Typecheck, unit tests (34 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

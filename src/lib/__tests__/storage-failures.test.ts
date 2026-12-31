@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import test, { after, afterEach, before, beforeEach } from "node:test";
 import { POST as stationLogin } from "@/app/api/station/auth/route";
+import { GET as jobStatus } from "@/app/api/jobs/[id]/status/route";
 import { POST as verifyPayment } from "@/app/api/verify-payment/route";
+import { POST as paymentWebhook } from "@/app/api/webhooks/payment/route";
 import { getConfig } from "../config";
 import {
   createDatabase,
@@ -28,15 +30,19 @@ import {
   claimNextPrintJob,
   completeRemotePrintJob,
   getEffectivePrinterHealth,
+  estimatePrintSeconds,
+  getQueueSummary,
   getStationState,
   needsOperatorAttention,
   readJobPdfBytes,
+  renewPrintLease,
   saveStationState,
   updateStationSettings,
 } from "../station-store";
 import { StorageUnavailableError } from "../storage-errors";
 
 const SECRET = "rzp-secret-for-tests";
+const WEBHOOK_SECRET = "webhook-secret-for-tests";
 const blobs = new Map<string, string | Uint8Array>();
 let failWhen: (op: "read" | "write", key: string) => boolean = () => false;
 let tmpDir = "";
@@ -125,12 +131,36 @@ function pay(id: string): Promise<Response> {
   );
 }
 
+function webhook(orderId: string, amount = 200, secret = WEBHOOK_SECRET): Promise<Response> {
+  const body = JSON.stringify({
+    event: "payment.captured",
+    payload: { payment: { entity: { id: orderId.replace("order_", "pay_"), order_id: orderId, amount } } },
+  });
+  return paymentWebhook(
+    new Request("https://kiosk.test/api/webhooks/payment", {
+      method: "POST",
+      headers: {
+        "x-razorpay-signature": crypto.createHmac("sha256", secret).update(body).digest("hex"),
+      },
+      body,
+    }),
+  );
+}
+
+async function queueOf(id: string): Promise<{ position: number; etaSeconds: number } | null> {
+  const res = await jobStatus(new Request("https://kiosk.test"), {
+    params: Promise.resolve({ id }),
+  });
+  return ((await res.json()) as { queue: { position: number; etaSeconds: number } | null }).queue;
+}
+
 before(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "kiosk-outage-"));
   Object.assign(process.env, {
     KIOSK_DATA_DIR: tmpDir,
     KIOSK_DB_PATH: ":memory:",
     RAZORPAY_KEY_SECRET: SECRET,
+    RAZORPAY_WEBHOOK_SECRET: WEBHOOK_SECRET,
     PAYMENT_PROVIDER: "razorpay",
     PRINTER_DRIVER: "test",
     KIOSK_STATION_PIN: "correct-pin",
@@ -283,4 +313,65 @@ test("station PIN allows 5 tries per client, even in parallel", async () => {
   for (let i = 0; i < 6; i++) await login("wrong", "3.3.3.3");
   assert.equal((await login("correct-pin", "3.3.3.3")).status, 429);
   assert.equal((await login("correct-pin", "2.2.2.2")).status, 200);
+});
+
+test("each waiting student sees their own number and a growing wait, which moves up", async () => {
+  for (const id of ["a", "b", "c"]) {
+    await createUnpaidJob(id);
+    assert.equal((await pay(id)).status, 200);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const [a, b, c] = [await queueOf("a"), await queueOf("b"), await queueOf("c")];
+  assert.deepEqual([a?.position, b?.position, c?.position], [1, 2, 3]);
+  assert.ok(a!.etaSeconds < b!.etaSeconds && b!.etaSeconds < c!.etaSeconds);
+  assert.equal((await getQueueSummary(getDb())).jobs, 3);
+
+  const { job } = await claimNextPrintJob(getDb(), getConfig(), { availablePrinters: ["Epson"] });
+  assert.equal(job?.id, "a");
+  assert.equal((await queueOf("b"))?.position, 2);
+  await completeRemotePrintJob(getDb(), getConfig(), { jobId: "a", status: "DONE" });
+  assert.equal(await queueOf("a"), null);
+  assert.equal((await queueOf("b"))?.position, 1);
+  assert.equal((await queueOf("c"))?.position, 2);
+});
+
+test("wait estimates count pages, copies, and colour, and shrink while printing", () => {
+  const now = Date.now();
+  const job = { pages: 2, copies: 3, color: 0, state: "PAID", updated_at: "" } as PrintJob;
+  const full = estimatePrintSeconds([job], now);
+  assert.ok(estimatePrintSeconds([{ ...job, color: 1 }], now) > full);
+  const printing = { ...job, state: "PRINTING", updated_at: new Date(now - 30_000).toISOString() };
+  assert.equal(estimatePrintSeconds([printing as PrintJob], now), full - 30);
+});
+
+test("a long print keeps its lease, so the next student is not started early", async () => {
+  await createUnpaidJob("long");
+  await pay("long");
+  await claimNextPrintJob(getDb(), getConfig(), { availablePrinters: ["Epson"] });
+  const state = await getStationState(getConfig());
+  state.activeLeaseExpiresAt = new Date(Date.now() + 1000).toISOString();
+  await saveStationState(state, getConfig());
+  const renewed = await renewPrintLease(getConfig(), "long");
+  assert.ok(Date.parse(renewed.activeLeaseExpiresAt!) > Date.now() + 60_000);
+});
+
+test("the webhook queues a paid job even if the student closed the page, and only once", async () => {
+  await createUnpaidJob("closed");
+  assert.equal((await webhook("order_closed", 200, "wrong")).status, 401);
+  assert.equal(cloudJob("closed").state, "AWAITING_PAYMENT");
+  assert.equal((await webhook("order_closed")).status, 200);
+  assert.equal((await webhook("order_closed")).status, 200);
+  assert.equal((await pay("closed")).status, 200);
+  assert.equal(cloudJob("closed").state, "PAID");
+  assert.equal(queueKeys().length, 1);
+});
+
+test("the webhook acknowledges payments it cannot print, without printing them", async () => {
+  await createUnpaidJob("short");
+  const res = await webhook("order_short", 100);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true, ignored: "amount_mismatch" });
+  assert.equal((await webhook("order_unknown")).status, 200);
+  assert.equal(cloudJob("short").state, "AWAITING_PAYMENT");
+  assert.equal(queueKeys().length, 0);
 });

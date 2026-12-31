@@ -14,6 +14,7 @@ import {
   deletePdfFromNetlifyBlobs,
   ensureJobSynced,
   hydrateJobIntoSqlite,
+  hydrateJobsIntoSqlite,
   isNetlifyBlobsEnabled,
   openNetlifyBlobStore,
   readPdfFromNetlifyBlobs,
@@ -298,14 +299,19 @@ export async function getQueuedPrintJobs(
     const sorted = [...blobs].sort((a, b) => a.key.localeCompare(b.key));
     const jobs: PrintJob[] = [];
     const seen = new Set<string>();
+    const entries: Array<{ key: string; jobId: string }> = [];
 
     for (const item of sorted) {
       const idx = item.key.lastIndexOf("_");
       const jobId = idx >= 0 ? item.key.slice(idx + 1) : "";
       if (!jobId || seen.has(jobId)) continue;
       seen.add(jobId);
+      entries.push({ key: item.key, jobId });
+    }
 
-      const job = await hydrateJobIntoSqlite(db, jobId);
+    const hydrated = await hydrateJobsIntoSqlite(db, entries.map((e) => e.jobId));
+    for (const [i, item] of entries.entries()) {
+      const job = hydrated[i];
       if (!job || job.state === "DONE" || job.state === "EXPIRED" || job.state === "FAILED_REFUND") {
         await store.delete(item.key).catch(() => undefined);
         continue;
@@ -327,19 +333,75 @@ export async function getQueuedPrintJobs(
     .all() as unknown as PrintJob[];
 }
 
-export async function getJobQueuePosition(
+// Epson L3250 class inkjet, rounded up so students are rarely told too little.
+const SECONDS_PER_JOB = 20;
+const SECONDS_PER_BW_PAGE = 8;
+const SECONDS_PER_COLOR_PAGE = 15;
+
+/** Rough time until every listed job has printed. */
+export function estimatePrintSeconds(jobs: PrintJob[], nowMs: number = Date.now()): number {
+  return jobs.reduce((total, job) => {
+    const perPage = job.color === 1 ? SECONDS_PER_COLOR_PAGE : SECONDS_PER_BW_PAGE;
+    const full = SECONDS_PER_JOB + job.pages * job.copies * perPage;
+    const elapsed =
+      job.state === "PRINTING" ? Math.max(0, (nowMs - Date.parse(job.updated_at)) / 1000) : 0;
+    return total + Math.round(Math.max(5, full - elapsed));
+  }, 0);
+}
+
+export interface JobQueueStatus {
+  /** 1 means printing now or next. */
+  position: number;
+  /** Estimated seconds until this job has printed. */
+  etaSeconds: number;
+}
+
+export async function getJobQueueStatus(
   db: DatabaseSync,
   jobId: string,
-): Promise<number | null> {
+): Promise<JobQueueStatus | null> {
   try {
     const queue = await getQueuedPrintJobs(db);
     const idx = queue.findIndex((j) => j.id === jobId);
-    return idx >= 0 ? idx + 1 : null;
+    if (idx < 0) return null;
+    return { position: idx + 1, etaSeconds: estimatePrintSeconds(queue.slice(0, idx + 1)) };
   } catch (err) {
     // Display-only: a missing position must not fail a payment or status request.
     if (err instanceof StorageUnavailableError) return null;
     throw err;
   }
+}
+
+export async function getJobQueuePosition(
+  db: DatabaseSync,
+  jobId: string,
+): Promise<number | null> {
+  return (await getJobQueueStatus(db, jobId))?.position ?? null;
+}
+
+/** What someone who pays now would wait behind. */
+export async function getQueueSummary(
+  db: DatabaseSync,
+): Promise<{ jobs: number; waitSeconds: number }> {
+  try {
+    const queue = await getQueuedPrintJobs(db);
+    return { jobs: queue.length, waitSeconds: estimatePrintSeconds(queue) };
+  } catch (err) {
+    if (err instanceof StorageUnavailableError) return { jobs: 0, waitSeconds: 0 };
+    throw err;
+  }
+}
+
+/** Keeps the station online and the lease alive while the agent is busy with a long print. */
+export async function renewPrintLease(config: KioskConfig, jobId: string): Promise<StationState> {
+  const state = await getStationState(config);
+  const nowMs = Date.now();
+  state.lastSeenAt = new Date(nowMs).toISOString();
+  if (state.activeJobId === jobId) {
+    state.activeLeaseExpiresAt = new Date(nowMs + LEASE_DURATION_MS).toISOString();
+  }
+  await saveStationState(state, config);
+  return state;
 }
 
 export async function claimNextPrintJob(
