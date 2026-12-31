@@ -5,7 +5,7 @@
  * pulls queued PAID print jobs one-by-one in FIFO order, prints silently, and deletes temp files.
  *
  * Usage:
- *   KIOSK_SERVER_URL="https://qr-printer-tmk6.netlify.app" KIOSK_AGENT_SECRET="..." node agent/kiosk-agent.mjs
+ *   KIOSK_SERVER_URL="https://qr-print-kiosk-eosin.vercel.app" KIOSK_AGENT_SECRET="..." node agent/kiosk-agent.mjs
  */
 
 import { execFile } from "node:child_process";
@@ -17,11 +17,15 @@ import { promisify } from "node:util";
 const execFileAsync = promisify(execFile);
 
 const SERVER_URL = (
-  process.env.KIOSK_SERVER_URL || "https://qr-printer-tmk6.netlify.app"
+  process.env.KIOSK_SERVER_URL || "https://qr-print-kiosk-eosin.vercel.app"
 ).replace(/\/+$/, "");
 const AGENT_SECRET = (process.env.KIOSK_AGENT_SECRET || "").trim();
-const SUMATRA_PATH =
-  process.env.SUMATRA_PDF_PATH || "C:\\Program Files\\SumatraPDF\\SumatraPDF.exe";
+const SUMATRA_PATHS = [
+  process.env.SUMATRA_PDF_PATH,
+  "C:\\Program Files\\SumatraPDF\\SumatraPDF.exe",
+  path.join(process.env.LOCALAPPDATA || "", "SumatraPDF", "SumatraPDF.exe"),
+].filter(Boolean);
+let sumatraPath = null;
 const DRY_RUN = process.argv.includes("--dry-run") || process.env.KIOSK_AGENT_DRY_RUN === "1";
 const POLL_MS = 2000;
 
@@ -34,6 +38,19 @@ if (!AGENT_SECRET) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+async function findSumatra() {
+  for (const candidate of SUMATRA_PATHS) {
+    try {
+      await fs.access(candidate);
+      return candidate;
+    } catch {
+      // Try the next location.
+    }
+  }
+  return null;
+}
+
+/** driver is null when nothing on this machine can print; that must never look like a print. */
 async function detectPrintersAndDriver() {
   if (DRY_RUN) {
     return { driver: "test", printers: ["Simulated Test Printer"] };
@@ -55,15 +72,8 @@ async function detectPrintersAndDriver() {
       printers = [];
     }
 
-    let hasSumatra = false;
-    try {
-      await fs.access(SUMATRA_PATH);
-      hasSumatra = true;
-    } catch {
-      hasSumatra = false;
-    }
-
-    return { driver: hasSumatra ? "sumatra" : "test", printers };
+    sumatraPath = await findSumatra();
+    return { driver: sumatraPath ? "sumatra" : null, printers };
   }
 
   // Raspberry Pi / Linux / macOS CUPS
@@ -80,7 +90,7 @@ async function detectPrintersAndDriver() {
     printers = [];
   }
 
-  return { driver: hasLp ? "lp" : "test", printers };
+  return { driver: hasLp ? "lp" : null, printers };
 }
 
 async function printFile({ filePath, printerName, driver, copies, color }) {
@@ -99,12 +109,12 @@ async function printFile({ filePath, printerName, driver, copies, color }) {
   if (driver === "sumatra") {
     const colorFlag = color ? "color" : "monochrome";
     await execFileAsync(
-      SUMATRA_PATH,
+      sumatraPath,
       [
         "-print-to",
         printerName,
         "-print-settings",
-        `${copies}x,${colorFlag}`,
+        `${copies}x,${colorFlag},fit,paper=A4`,
         "-silent",
         filePath,
       ],
@@ -220,6 +230,16 @@ async function main() {
     `[agent] Detected platform=${process.platform}, driver=${initial.driver}, printers=${JSON.stringify(initial.printers)}`,
   );
 
+  if (!initial.driver) {
+    console.error(
+      process.platform === "win32"
+        ? "[agent] SumatraPDF not found. Install it with: winget install SumatraPDF.SumatraPDF"
+        : "[agent] CUPS not found. Install it with: sudo apt install cups",
+    );
+    console.error("[agent] To simulate printing instead, add --dry-run.");
+    process.exit(1);
+  }
+
   let lastPrinterScan = 0;
   let cachedCaps = initial;
 
@@ -229,6 +249,11 @@ async function main() {
       if (now - lastPrinterScan > 15_000) {
         cachedCaps = await detectPrintersAndDriver();
         lastPrinterScan = now;
+      }
+      if (!cachedCaps.driver) {
+        console.error("[agent] Print software is unavailable; not accepting jobs.");
+        await sleep(5000);
+        continue;
       }
 
       const pollRes = await authFetch("/api/station/poll", {

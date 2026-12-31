@@ -1,0 +1,23 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    { "label": "1. Start website (localhost:3000)", "type": "npm", "script": "dev", "isBackground": true, "problemMatcher": [] },
+    { "label": "2. Run all tests", "type": "npm", "script": "test", "problemMatcher": [] },
+    {
+      "label": "3. Print agent: simulate, local website",
+      "type": "shell",
+      "command": "node --env-file=.env.local agent/kiosk-agent.mjs --dry-run",
+      "options": { "env": { "KIOSK_SERVER_URL": "http://localhost:3000" } },
+      "isBackground": true,
+      "problemMatcher": []
+    },
+    {
+      "label": "4. Print agent: REAL printer, live website",
+      "type": "shell",
+      "command": "node --env-file=.env.local agent/kiosk-agent.mjs",
+      "options": { "env": { "KIOSK_SERVER_URL": "https://qr-print-kiosk-eosin.vercel.app" } },
+      "isBackground": true,
+      "problemMatcher": []
+    }
+  ]
+}

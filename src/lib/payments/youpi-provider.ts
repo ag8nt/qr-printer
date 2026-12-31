@@ -1,11 +1,6 @@
 import crypto from "node:crypto";
 import type { KioskConfig } from "../config";
-import {
-  buildStandardUpiLink,
-  type PaymentIntentResult,
-  type PaymentProvider,
-  type VerifiedConfirmation,
-} from "./types";
+import type { PaymentIntentResult, PaymentProvider, VerifiedConfirmation } from "./types";
 
 interface YoupiCreatePaymentResponse {
   paymentId: string;
@@ -91,16 +86,18 @@ export class YoupiPaymentProvider implements PaymentProvider {
     }
 
     const amountRupees = (job.amountPaise / 100).toFixed(2);
+    // YouPI rejects a reused orderId whose amount changed, e.g. after editing copies.
+    const orderId = `${job.id}-${job.amountPaise}`;
     const response = await fetch(`${this.config.youpiApiUrl}/api/v1/payments`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Merchant-Id": this.config.youpiMerchantId,
         "X-Merchant-Key": this.config.youpiMerchantKey,
-        "Idempotency-Key": job.id,
+        "Idempotency-Key": orderId,
       },
       body: JSON.stringify({
-        orderId: job.id,
+        orderId,
         amount: amountRupees,
         currency: "INR",
         description: `Print job ${job.id.slice(0, 8)}`,
@@ -108,6 +105,7 @@ export class YoupiPaymentProvider implements PaymentProvider {
           kioskJobId: job.id,
         },
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) {
@@ -118,18 +116,16 @@ export class YoupiPaymentProvider implements PaymentProvider {
     }
 
     const data = (await response.json()) as YoupiCreatePaymentResponse;
-    const directUpi = buildStandardUpiLink({
-      vpa: this.config.upiPayeeVpa,
-      payeeName: this.config.upiPayeeName,
-      amountPaise: job.amountPaise,
-      note: `Print job ${job.id.slice(0, 8)}`,
-    });
+    if (!data.checkoutUrl) {
+      throw new Error("YouPI PG did not return a checkout link.");
+    }
 
     return {
       provider: this.name,
-      providerRef: data.orderId || data.paymentId,
-      upiLink: data.checkoutUrl || directUpi,
-      qrPayload: directUpi,
+      providerRef: data.orderId || orderId,
+      // Only the YouPI checkout can match a payment to its order, so never offer a direct UPI QR.
+      upiLink: data.checkoutUrl,
+      qrPayload: data.checkoutUrl,
       expiresAt: job.expiresAt,
     };
   }

@@ -63,7 +63,7 @@ There is **no Supabase, Firebase, Postgres, MongoDB, or Redis**. Storage switche
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (24 tests), lint, and production build
+# Typecheck, unit tests (26 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

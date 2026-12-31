@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
@@ -55,4 +56,22 @@ test("agent reports a finished print as DONE even when the server drops the firs
     server.closeAllConnections();
     server.close();
   }
+});
+
+test("agent refuses to start instead of faking prints when no print software exists", {
+  skip: existsSync("C:\\Program Files\\SumatraPDF\\SumatraPDF.exe"),
+}, async () => {
+  const agent = spawn(process.execPath, [path.resolve("agent/kiosk-agent.mjs")], {
+    env: {
+      SystemRoot: process.env.SystemRoot,
+      PATH: "",
+      LOCALAPPDATA: path.resolve("does-not-exist"),
+      KIOSK_SERVER_URL: "http://127.0.0.1:1",
+      KIOSK_AGENT_SECRET: "test",
+    } as unknown as NodeJS.ProcessEnv,
+    stdio: "ignore",
+    timeout: 20_000,
+  });
+  const code = await new Promise<number | null>((resolve) => agent.on("exit", resolve));
+  assert.equal(code, 1);
 });

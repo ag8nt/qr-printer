@@ -1171,7 +1171,9 @@ export default function KioskApp() {
                       <p className="text-sm text-zinc-500">
                         {health.provider === "razorpay"
                           ? "Complete UPI, card, or wallet payment in Razorpay Checkout."
-                          : `Pay to ${health.upiPayeeName} via UPI, then return here.`}
+                          : health.provider === "youpi"
+                            ? "Pay in the YouPI checkout tab, then return here."
+                            : `Pay to ${health.upiPayeeName} via UPI, then return here.`}
                       </p>
                     </div>
                     <ExpiryCountdown expiresAt={job.expiresAt} />
@@ -1209,7 +1211,7 @@ export default function KioskApp() {
                     </a>
                   ) : null}
 
-                  {health.provider !== "razorpay" ? (
+                  {health.provider !== "razorpay" && health.provider !== "youpi" ? (
                     <div className="el-card space-y-3 p-4">
                       <div className="flex items-center justify-between gap-3">
                         <div className="min-w-0">
