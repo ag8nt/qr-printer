@@ -2,7 +2,8 @@
 
 import { ChevronLeft, ChevronRight, FileText, Loader2 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { MAX_SCALE_PERCENT, MIN_SCALE_PERCENT } from "@/lib/print-options";
 import { cn } from "@/lib/utils";
 
 export interface FilePreviewProps {
@@ -10,7 +11,108 @@ export interface FilePreviewProps {
   mimeType: string;
   totalPages: number;
   grayscale?: boolean;
+  /** Size of the content on the paper, where 100 is the original fit. */
+  scalePercent: number;
+  onScaleChange: (percent: number) => void;
   className?: string;
+}
+
+function touchDistance(touches: TouchList): number {
+  return Math.hypot(
+    touches[0].clientX - touches[1].clientX,
+    touches[0].clientY - touches[1].clientY,
+  );
+}
+
+/** Two fingers resize the print; one finger still scrolls the page. */
+function PinchArea({
+  scalePercent,
+  onScaleChange,
+  className,
+  children,
+}: Pick<FilePreviewProps, "scalePercent" | "onScaleChange"> & {
+  className: string;
+  children: ReactNode;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const pinch = useRef<{ distance: number; percent: number } | null>(null);
+
+  // React's touch handlers are passive and could not stop the browser zooming the whole page.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length !== 2) return;
+      e.preventDefault();
+      pinch.current = { distance: touchDistance(e.touches) || 1, percent: scalePercent };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (e.touches.length !== 2 || !pinch.current) return;
+      e.preventDefault();
+      const percent = Math.round(
+        (pinch.current.percent * touchDistance(e.touches)) / pinch.current.distance,
+      );
+      onScaleChange(Math.min(MAX_SCALE_PERCENT, Math.max(MIN_SCALE_PERCENT, percent)));
+    };
+    const onEnd = () => {
+      pinch.current = null;
+    };
+    el.addEventListener("touchstart", onStart, { passive: false });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd);
+    el.addEventListener("touchcancel", onEnd);
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+    };
+  }, [scalePercent, onScaleChange]);
+
+  return (
+    <div ref={ref} className={cn("touch-pan-y", className)}>
+      {children}
+    </div>
+  );
+}
+
+function SizeControl({
+  scalePercent,
+  onScaleChange,
+}: Pick<FilePreviewProps, "scalePercent" | "onScaleChange">) {
+  return (
+    <div className="border-t border-zinc-200/80 pt-2.5">
+      <div className="flex min-h-[32px] items-center justify-between px-0.5 text-sm">
+        <label htmlFor="print-size" className="font-medium text-zinc-950">
+          Size on paper: <span className="num">{scalePercent}%</span>
+        </label>
+        {scalePercent !== 100 ? (
+          <button
+            type="button"
+            onClick={() => onScaleChange(100)}
+            className="min-h-[32px] rounded-full border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-800 hover:bg-zinc-100"
+          >
+            Reset
+          </button>
+        ) : null}
+      </div>
+      <input
+        id="print-size"
+        type="range"
+        min={MIN_SCALE_PERCENT}
+        max={MAX_SCALE_PERCENT}
+        value={scalePercent}
+        aria-valuetext={`${scalePercent}%`}
+        onChange={(e) => onScaleChange(Number(e.target.value))}
+        className="h-11 w-full touch-pan-y accent-[#0a0a0d]"
+      />
+      <p className="px-0.5 text-xs text-zinc-500">
+        {scalePercent > 100
+          ? "Anything outside the page in the preview will not print."
+          : "Pinch the page with two fingers, or drag the slider."}
+      </p>
+    </div>
+  );
 }
 
 export default function FilePreview({
@@ -18,39 +120,35 @@ export default function FilePreview({
   mimeType,
   totalPages,
   grayscale = false,
+  scalePercent,
+  onScaleChange,
   className,
 }: FilePreviewProps) {
   const isPdf = mimeType === "application/pdf" || file.type === "application/pdf";
 
-  if (!isPdf) {
-    return (
-      <ImagePreview
-        file={file}
-        grayscale={grayscale}
-        className={className}
-      />
-    );
-  }
+  const size = { scalePercent, onScaleChange };
 
   return (
-    <PdfPreview
-      file={file}
-      totalPages={totalPages}
-      grayscale={grayscale}
-      className={className}
-    />
+    <div className={cn("space-y-2.5", className)}>
+      {isPdf ? (
+        <PdfPreview file={file} totalPages={totalPages} grayscale={grayscale} {...size} />
+      ) : (
+        <ImagePreview file={file} grayscale={grayscale} {...size} />
+      )}
+      <SizeControl {...size} />
+    </div>
   );
 }
 
 function ImagePreview({
   file,
   grayscale,
-  className,
-}: {
-  file: File;
+  scalePercent,
+  onScaleChange,
+}: Pick<FilePreviewProps, "file" | "scalePercent" | "onScaleChange"> & {
   grayscale: boolean;
-  className?: string;
 }) {
+  const [landscape, setLandscape] = useState(false);
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
 
   useEffect(() => {
@@ -65,24 +163,40 @@ function ImagePreview({
   }, [file]);
 
   return (
-    <div className={cn("space-y-2.5", className)}>
-      <div className="relative flex min-h-[220px] max-h-[340px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-100/80 p-3">
+    <div className="space-y-2.5">
+      <PinchArea
+        scalePercent={scalePercent}
+        onScaleChange={onScaleChange}
+        className="relative flex min-h-[220px] max-h-[340px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-100/80 p-3"
+      >
         {objectUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={objectUrl}
-            alt={`Preview of ${file.name}`}
+          // An A4 sheet with the same 24pt margin the server prints with.
+          <div
             className={cn(
-              "max-h-[312px] w-auto max-w-full rounded-lg bg-white object-contain shadow-sm transition-[filter] duration-200",
-              grayscale && "grayscale contrast-105",
+              "overflow-hidden bg-white shadow-sm",
+              landscape ? "aspect-[842/595] w-full max-w-[312px] p-[2.85%]" : "aspect-[595/842] h-[312px] p-[9px]",
             )}
-          />
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={objectUrl}
+              alt={`Preview of ${file.name}`}
+              onLoad={(e) =>
+                setLandscape(e.currentTarget.naturalWidth > e.currentTarget.naturalHeight)
+              }
+              style={{ transform: `scale(${scalePercent / 100})` }}
+              className={cn(
+                "!h-full w-full object-contain transition-[filter] duration-200",
+                grayscale && "grayscale contrast-105",
+              )}
+            />
+          </div>
         ) : (
           <Loader2 aria-hidden="true" className="size-5 animate-spin text-zinc-400" />
         )}
-      </div>
+      </PinchArea>
       <div className="flex items-center justify-between px-0.5 text-xs text-zinc-500">
-        <span>Preview · Auto-fitted to A4</span>
+        <span>Preview on A4 paper</span>
         <span>{grayscale ? "Black & white" : "Colour"}</span>
       </div>
     </div>
@@ -93,12 +207,10 @@ function PdfPreview({
   file,
   totalPages,
   grayscale,
-  className,
-}: {
-  file: File;
-  totalPages: number;
+  scalePercent,
+  onScaleChange,
+}: Pick<FilePreviewProps, "file" | "totalPages" | "scalePercent" | "onScaleChange"> & {
   grayscale: boolean;
-  className?: string;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [loadedDoc, setLoadedDoc] = useState<{ file: File; doc: PDFDocumentProxy } | null>(
@@ -180,9 +292,12 @@ function PdfPreview({
         if (!ctx) return;
 
         const unscaledViewport = page.getViewport({ scale: 1 });
-        const parentW = canvas.parentElement?.clientWidth || 344;
-        const targetCssWidth = Math.min(340, Math.max(220, parentW - 24));
-        const cssScale = Math.max(0.4, targetCssWidth / unscaledViewport.width);
+        const parentW = canvas.parentElement?.parentElement?.clientWidth || 344;
+        // Whole page visible, so what falls off its edges is exactly what will not print.
+        const cssScale = Math.min(
+          Math.min(340, Math.max(220, parentW - 24)) / unscaledViewport.width,
+          330 / unscaledViewport.height,
+        );
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
 
         const viewport = page.getViewport({ scale: cssScale * dpr });
@@ -223,8 +338,12 @@ function PdfPreview({
   const pageTotal = Math.max(1, docPageCount || totalPages);
 
   return (
-    <div className={cn("space-y-2.5", className)}>
-      <div className="relative flex min-h-[240px] max-h-[360px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-100/80 p-3">
+    <div className="space-y-2.5">
+      <PinchArea
+        scalePercent={scalePercent}
+        onScaleChange={onScaleChange}
+        className="relative flex min-h-[240px] max-h-[360px] w-full items-center justify-center overflow-hidden rounded-xl border border-zinc-200/80 bg-zinc-100/80 p-3"
+      >
         {status === "loading" ? (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-zinc-100/75">
             <Loader2 aria-hidden="true" className="size-5 animate-spin text-zinc-500" />
@@ -240,16 +359,19 @@ function PdfPreview({
             </p>
           </div>
         ) : (
-          <canvas
-            ref={canvasRef}
-            aria-label={`Page ${pageNum} of ${file.name}`}
-            className={cn(
-              "max-h-[330px] max-w-full rounded-lg bg-white object-contain shadow-sm transition-[filter] duration-200",
-              grayscale && "grayscale contrast-105",
-            )}
-          />
+          <div className="overflow-hidden bg-white shadow-sm">
+            <canvas
+              ref={canvasRef}
+              aria-label={`Page ${pageNum} of ${file.name}`}
+              style={{ transform: `scale(${scalePercent / 100})` }}
+              className={cn(
+                "block bg-white transition-[filter] duration-200",
+                grayscale && "grayscale contrast-105",
+              )}
+            />
+          </div>
         )}
-      </div>
+      </PinchArea>
 
       <div className="flex items-center justify-between gap-2 px-0.5 text-xs text-zinc-500">
         <span>

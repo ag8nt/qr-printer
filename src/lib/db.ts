@@ -21,6 +21,10 @@ export interface PrintJob {
   pages: number;
   copies: number;
   color: number;
+  duplex: number;
+  scale_percent: number;
+  /** Front-and-back jobs: 0 printing fronts, 1 waiting for the paper to be turned over, 2 turned. */
+  flip_state: number;
   amount_paise: number;
   state: JobState;
   provider: string | null;
@@ -41,6 +45,9 @@ export interface PublicJobView {
   pages: number;
   copies: number;
   color: boolean;
+  duplex: boolean;
+  scalePercent: number;
+  waitingForFlip: boolean;
   amountPaise: number;
   state: JobState;
   provider: string | null;
@@ -52,6 +59,13 @@ export interface PublicJobView {
   createdAt: string;
   updatedAt: string;
 }
+
+// Added after the first release, so existing databases gain them too.
+const ADDED_COLUMNS = {
+  duplex: "INTEGER NOT NULL DEFAULT 0",
+  scale_percent: "INTEGER NOT NULL DEFAULT 100",
+  flip_state: "INTEGER NOT NULL DEFAULT 0",
+};
 
 const SCHEMA_SQL = `
   CREATE TABLE IF NOT EXISTS jobs (
@@ -86,6 +100,10 @@ export function createDatabase(dbPath: string): DatabaseSync {
   db.exec("PRAGMA journal_mode = WAL;");
   db.exec("PRAGMA busy_timeout = 5000;");
   db.exec(SCHEMA_SQL);
+  const existing = db.prepare("PRAGMA table_info(jobs)").all().map((column) => column.name);
+  for (const [name, type] of Object.entries(ADDED_COLUMNS)) {
+    if (!existing.includes(name)) db.exec(`ALTER TABLE jobs ADD COLUMN ${name} ${type}`);
+  }
   return db;
 }
 
@@ -112,6 +130,9 @@ export function toPublicJob(job: PrintJob): PublicJobView {
     pages: job.pages,
     copies: job.copies,
     color: job.color === 1,
+    duplex: job.duplex === 1,
+    scalePercent: job.scale_percent,
+    waitingForFlip: job.state === "PRINTING" && job.flip_state === 1,
     amountPaise: job.amount_paise,
     state: job.state,
     provider: job.provider,
@@ -189,6 +210,8 @@ export function updateJobQuote(
     id: string;
     copies: number;
     color: boolean;
+    duplex?: boolean;
+    scalePercent?: number;
     amountPaise: number;
   },
 ): PrintJob | null {
@@ -198,6 +221,8 @@ export function updateJobQuote(
       `UPDATE jobs
        SET copies = ?,
            color = ?,
+           duplex = ?,
+           scale_percent = ?,
            amount_paise = ?,
            state = 'QUOTED',
            provider = NULL,
@@ -209,7 +234,15 @@ export function updateJobQuote(
        WHERE id = ?
          AND state IN ('UPLOADED', 'QUOTED', 'AWAITING_PAYMENT')`,
     )
-    .run(params.copies, params.color ? 1 : 0, params.amountPaise, now, params.id);
+    .run(
+      params.copies,
+      params.color ? 1 : 0,
+      params.duplex ? 1 : 0,
+      params.scalePercent ?? 100,
+      params.amountPaise,
+      now,
+      params.id,
+    );
 
   if (result.changes === 0) return null;
   return getJobById(db, params.id);
@@ -332,8 +365,9 @@ export function upsertJobRecord(db: DatabaseSync, job: PrintJob): void {
     `INSERT OR REPLACE INTO jobs (
       id, original_name, mime_type, file_path, pages, copies, color,
       amount_paise, state, provider, provider_ref, provider_payment_id,
-      upi_link, qr_payload, error_message, expires_at, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      upi_link, qr_payload, error_message, expires_at, created_at, updated_at,
+      duplex, scale_percent, flip_state
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     job.id,
     job.original_name,
@@ -353,5 +387,9 @@ export function upsertJobRecord(db: DatabaseSync, job: PrintJob): void {
     job.expires_at,
     job.created_at,
     job.updated_at,
+    // Jobs saved before these options existed do not have them.
+    job.duplex ?? 0,
+    job.scale_percent ?? 100,
+    job.flip_state ?? 0,
   );
 }

@@ -1,6 +1,16 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { PDFDocument } from "pdf-lib";
+import {
+  clip,
+  endPath,
+  PDFArray,
+  PDFDocument,
+  PDFName,
+  popGraphicsState,
+  pushGraphicsState,
+  rectangle,
+  scale,
+} from "pdf-lib";
 
 export type SupportedMime = "application/pdf" | "image/jpeg" | "image/png";
 
@@ -119,6 +129,58 @@ export async function validateAndPreparePdf(
   } catch {
     throw new FileValidationError("Could not process this image file. Try saving a standard JPG or PNG.");
   }
+}
+
+/**
+ * Applies the student's print options to the PDF: resizes content around the middle of each page
+ * (paper size is unchanged), and gives every front a back so both passes use the same sheets.
+ */
+export async function applyPrintOptions(
+  pdfBytes: Uint8Array,
+  options: { scalePercent: number; duplex: boolean },
+): Promise<Uint8Array> {
+  const factor = options.scalePercent / 100;
+  if (factor === 1 && !options.duplex) return pdfBytes;
+
+  const doc = await PDFDocument.load(pdfBytes);
+  const pages = doc.getPages();
+  if (factor !== 1) {
+    const { context } = doc;
+    for (const page of pages) {
+      const { x, y, width, height } = page.getCropBox();
+      page.node.normalize();
+      // Pages can share one content list; wrapping it twice would resize twice.
+      const contents = page.node.Contents();
+      if (contents instanceof PDFArray) {
+        page.node.set(PDFName.of("Contents"), contents.clone(context));
+      }
+      page.node.wrapContentStreams(
+        context.register(
+          context.contentStream([
+            pushGraphicsState(),
+            scale(factor, factor),
+            // Keeps content hidden by the crop box hidden when shrinking.
+            rectangle(x, y, width, height),
+            clip(),
+            endPath(),
+          ]),
+        ),
+        context.register(context.contentStream([popGraphicsState()])),
+      );
+      page.scaleAnnotations(factor, factor);
+      // Scaling is around the origin, so move the page window to keep the middle in the middle.
+      const left = (x + width / 2) * factor - width / 2;
+      const bottom = (y + height / 2) * factor - height / 2;
+      page.setMediaBox(left, bottom, width, height);
+      page.setCropBox(left, bottom, width, height);
+    }
+  }
+  if (options.duplex && pages.length % 2 === 1) {
+    const last = pages[pages.length - 1];
+    const { width, height } = last.getCropBox();
+    doc.addPage([width, height]).setRotation(last.getRotation());
+  }
+  return doc.save();
 }
 
 export async function writeJobPdf(

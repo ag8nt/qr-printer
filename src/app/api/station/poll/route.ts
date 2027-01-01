@@ -3,7 +3,7 @@ import { getConfig } from "@/lib/config";
 import { getDb, toPublicJob } from "@/lib/db";
 import { sweepExpiredJobs } from "@/lib/expiry";
 import { verifyAgentBearer } from "@/lib/station-auth";
-import { claimNextPrintJob, renewPrintLease } from "@/lib/station-store";
+import { advanceFlip, claimNextPrintJob, renewPrintLease } from "@/lib/station-store";
 import { withStorageGuard } from "@/lib/storage-errors";
 
 export const runtime = "nodejs";
@@ -21,6 +21,7 @@ async function handlePost(req: Request) {
     agentDriver?: unknown;
     availablePrinters?: unknown;
     busyJobId?: unknown;
+    flip?: unknown;
   };
   try {
     body = (await req.json()) as typeof body;
@@ -31,10 +32,18 @@ async function handlePost(req: Request) {
   // Mid-print heartbeat: never hands out another job.
   if (typeof body.busyJobId === "string" && body.busyJobId) {
     const station = await renewPrintLease(config, body.busyJobId);
+    // "waiting": the fronts are out. "done": the agent is printing the backs, tapped or not.
+    const flipJob =
+      body.flip === "waiting"
+        ? await advanceFlip(getDb(), body.busyJobId, 0, 1)
+        : body.flip === "done"
+          ? await advanceFlip(getDb(), body.busyJobId, 1, 2)
+          : null;
     return NextResponse.json(
       {
         station: { driverMode: station.driverMode, activePrinter: station.activePrinter },
         job: null,
+        flipped: flipJob?.flip_state === 2,
       },
       { headers: { "Cache-Control": "no-store" } },
     );

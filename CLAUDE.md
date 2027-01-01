@@ -42,6 +42,8 @@ Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/li
 - `src/lib/storage-errors.ts` — `StorageUnavailableError`, retries, and `withStorageGuard` (route wrapper returning a retryable 503).
 - `src/lib/pin-rate-limit.ts` — Station PIN attempt limit.
 - `src/lib/expiry.ts` — `sweepExpiredJobs` (checks cloud Blob before expiring/deleting so stale containers never drop a paid job's PDF).
+- `src/lib/files.ts` `applyPrintOptions` — applies the student's size (25-200%) and pads odd page counts when the agent downloads the PDF; the stored upload is never changed.
+- **Front & back** (`src/lib/print-options.ts`, 3+ pages): the L3250 has no automatic duplex. The agent prints odd pages, sets `flip_state` 1, waits up to 3 minutes for the student's tap (`/api/jobs/[id]/flip`), then prints even pages.
 - `src/lib/station-auth.ts` — Timing-safe PIN verification, HMAC-SHA256 `HttpOnly` session cookie (`kiosk_station_session`), agent Bearer token verification.
 - `src/lib/station-store.ts` — Station state, 20s heartbeat online check, strict FIFO remote queue (`enqueueRemoteQueueJob`, `getQueuedPrintJobs`, `claimNextPrintJob` with 90s lease lock, `completeRemotePrintJob`, `operateQueuedJob`).
 - `src/lib/payment-processor.ts` — Payment state machine (`AWAITING_PAYMENT` -> `PAID`), amount verification, idempotency, optional `skipLocalExecution` for remote station queue.
@@ -63,7 +65,7 @@ Storage switches automatically by runtime. On Vercel, **Upstash Redis** (`src/li
 ## Common Commands
 
 ```powershell
-# Typecheck, unit tests (36 tests), lint, and production build
+# Typecheck, unit tests (42 tests), lint, and production build
 npx tsc --noEmit
 npm test
 npm run lint

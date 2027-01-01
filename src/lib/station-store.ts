@@ -337,12 +337,16 @@ export async function getQueuedPrintJobs(
 const SECONDS_PER_JOB = 20;
 const SECONDS_PER_BW_PAGE = 8;
 const SECONDS_PER_COLOR_PAGE = 15;
+const SECONDS_TO_TURN_PAPER = 60;
 
 /** Rough time until every listed job has printed. */
 export function estimatePrintSeconds(jobs: PrintJob[], nowMs: number = Date.now()): number {
   return jobs.reduce((total, job) => {
     const perPage = job.color === 1 ? SECONDS_PER_COLOR_PAGE : SECONDS_PER_BW_PAGE;
-    const full = SECONDS_PER_JOB + job.pages * job.copies * perPage;
+    const full =
+      SECONDS_PER_JOB +
+      job.pages * job.copies * perPage +
+      (job.duplex === 1 ? SECONDS_TO_TURN_PAPER : 0);
     const elapsed =
       job.state === "PRINTING" ? Math.max(0, (nowMs - Date.parse(job.updated_at)) / 1000) : 0;
     return total + Math.round(Math.max(5, full - elapsed));
@@ -402,6 +406,22 @@ export async function renewPrintLease(config: KioskConfig, jobId: string): Promi
   }
   await saveStationState(state, config);
   return state;
+}
+
+/** Moves a printing front-and-back job to the next flip_state; any other job is left alone. */
+export async function advanceFlip(
+  db: DatabaseSync,
+  jobId: string,
+  from: number,
+  to: number,
+): Promise<PrintJob | null> {
+  const job = await hydrateJobIntoSqlite(db, jobId);
+  if (!job || job.state !== "PRINTING" || job.duplex !== 1 || job.flip_state !== from) return job;
+  const updated: PrintJob = { ...job, flip_state: to, updated_at: new Date().toISOString() };
+  // Cloud first: a failed save must not leave only this container believing it.
+  await syncJobToNetlifyBlobs(updated);
+  upsertJobRecord(db, updated);
+  return updated;
 }
 
 export async function claimNextPrintJob(
@@ -555,6 +575,7 @@ export async function operateQueuedJob(
       const updated: PrintJob = {
         ...job,
         state: "PAID",
+        flip_state: 0,
         error_message: null,
         updated_at: new Date().toISOString(),
       };

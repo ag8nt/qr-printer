@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
 import { getConfig, type KioskConfig } from "./config";
 import { getDb, getJobById, transitionJobPrintState, type PrintJob } from "./db";
-import { safeDeleteFile } from "./files";
+import { applyPrintOptions, safeDeleteFile } from "./files";
 
 const execFileAsync = promisify(execFile);
 
@@ -81,6 +81,14 @@ export const defaultPrintExecutor: PrintExecutor = async (job, config) => {
     await fs.appendFile(path.join(config.dataDir, "print-log.jsonl"), `${logLine}\n`, "utf8");
     return;
   }
+
+  await fs.writeFile(
+    job.file_path,
+    await applyPrintOptions(await fs.readFile(job.file_path), {
+      scalePercent: job.scale_percent,
+      duplex: false,
+    }),
+  );
 
   if (config.printerDriver === "sumatra") {
     const colorSetting = job.color === 1 ? "color" : "monochrome";

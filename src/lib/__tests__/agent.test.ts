@@ -77,7 +77,8 @@ test("agent refuses to start instead of faking prints when no print software exi
 });
 
 /** Runs the agent as if on a Raspberry Pi, with fake CUPS commands. */
-async function runOnFakePi(usbClass: string, history: string, ms: number) {
+async function runOnFakePi(usbClass: string, history: string, ms: number, duplex = false) {
+  const flips: string[] = [];
   const calls: string[][] = [];
   const reports: Array<{ status: string }> = [];
   let polls = 0;
@@ -89,7 +90,13 @@ async function runOnFakePi(usbClass: string, history: string, ms: number) {
     req.on("end", () => {
       if (req.url === "/call") calls.push(JSON.parse(body));
       if (req.url === "/api/station/poll") {
-        const job = polls++ ? null : { id: "pi-job", originalName: "a.pdf", pages: 1, copies: 2, color: false };
+        const { flip } = JSON.parse(body);
+        if (flip) {
+          flips.push(flip);
+          calls.push(["flip"]);
+          return void res.end(JSON.stringify({ job: null, flipped: flips.length === 2 }));
+        }
+        const job = polls++ ? null : { id: "pi-job", originalName: "a.pdf", pages: 1, copies: 2, color: false, duplex };
         return void res.end(JSON.stringify({ station: { activePrinter: "EPSON" }, job }));
       }
       if (req.url?.endsWith("/complete")) {
@@ -148,4 +155,13 @@ test("the agent takes no jobs while the USB printer is unplugged", async () => {
   const { calls, polls } = await runOnFakePi("03", "", 4000);
   assert.ok(calls.some((c) => c.includes("-v")));
   assert.equal(polls, 0);
+});
+
+test("front and back: fronts print, the agent waits for the paper to be turned, then backs print", async () => {
+  const { calls, reports } = await runOnFakePi("07", "", 30_000, true);
+  const steps = calls
+    .filter(([cmd]) => cmd === "lp" || cmd === "flip")
+    .map((call) => call.find((arg) => arg.startsWith("page-set=")) ?? call[0]);
+  assert.deepEqual(steps, ["page-set=odd", "flip", "flip", "page-set=even"]);
+  assert.equal(reports[0]?.status, "DONE");
 });

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getConfig } from "@/lib/config";
 import { getDb } from "@/lib/db";
+import { applyPrintOptions } from "@/lib/files";
 import { verifyAgentBearer } from "@/lib/station-auth";
 import { readJobPdfBytes } from "@/lib/station-store";
 import { withStorageGuard } from "@/lib/storage-errors";
@@ -24,8 +25,12 @@ async function handleGet(
     return NextResponse.json({ error: "PDF not found or already purged." }, { status: 404 });
   }
 
-  const copy = new Uint8Array(result.bytes.byteLength);
-  copy.set(result.bytes);
+  const bytes = await applyPrintOptions(result.bytes, {
+    scalePercent: result.job.scale_percent,
+    duplex: result.job.duplex === 1,
+  });
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
 
   return new NextResponse(copy.buffer, {
     status: 200,

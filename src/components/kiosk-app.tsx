@@ -36,6 +36,7 @@ import FilePreview from "@/components/file-preview";
 import QuantityRuler from "@/components/quantity-ruler";
 import StudioOrb from "@/components/studio-orb";
 import type { JobState, PublicJobView } from "@/lib/db";
+import { canPrintFrontAndBack } from "@/lib/print-options";
 
 type Step = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -262,6 +263,8 @@ export default function KioskApp() {
   const [job, setJob] = useState<PublicJobView | null>(null);
   const [copies, setCopies] = useState<number>(1);
   const [color, setColor] = useState<boolean>(false);
+  const [duplex, setDuplex] = useState<boolean>(false);
+  const [scalePercent, setScalePercent] = useState<number>(100);
 
   const [busy, setBusy] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
@@ -409,6 +412,8 @@ export default function KioskApp() {
       setJob(data.job);
       setCopies(1);
       setColor(false);
+      setDuplex(false);
+      setScalePercent(100);
     } catch {
       setUploadProgress(0);
       setError("Network error while uploading. Check your connection.");
@@ -435,6 +440,8 @@ export default function KioskApp() {
     }
   };
 
+  const canDuplex = job ? canPrintFrontAndBack(job.pages, health.printer.driver) : false;
+
   const handleQuoteSubmit = async () => {
     if (!job) return;
     setError(null);
@@ -443,7 +450,7 @@ export default function KioskApp() {
       const res = await fetch(`/api/jobs/${job.id}/quote`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ copies, color }),
+        body: JSON.stringify({ copies, color, duplex: duplex && canDuplex, scalePercent }),
       });
       const data = (await res.json()) as { job?: PublicJobView; error?: string };
       if (!res.ok || !data.job) {
@@ -612,6 +619,25 @@ export default function KioskApp() {
     setStep(6);
   };
 
+  const handlePaperTurned = async () => {
+    if (!job) return;
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/jobs/${job.id}/flip`, { method: "POST" });
+      const data = (await res.json()) as { job?: PublicJobView; error?: string };
+      if (!res.ok || !data.job) {
+        setError(data.error || "Could not continue. Tap the button again.");
+        return;
+      }
+      setJob(data.job);
+    } catch {
+      setError("Network error. Tap the button again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCopyVpa = async () => {
     try {
       await navigator.clipboard.writeText(health.upiPayeeVpa);
@@ -628,6 +654,8 @@ export default function KioskApp() {
     setShowOptionsPreview(false);
     setCopies(1);
     setColor(false);
+    setDuplex(false);
+    setScalePercent(100);
     setUploadProgress(0);
     setError(null);
     setShowQrFallback(true);
@@ -958,6 +986,8 @@ export default function KioskApp() {
                         file={selectedFile}
                         mimeType={job.mimeType}
                         totalPages={job.pages}
+                        scalePercent={scalePercent}
+                        onScaleChange={setScalePercent}
                       />
                     </motion.div>
                   ) : null}
@@ -1005,6 +1035,8 @@ export default function KioskApp() {
                         mimeType={job.mimeType}
                         totalPages={job.pages}
                         grayscale={!color}
+                        scalePercent={scalePercent}
+                        onScaleChange={setScalePercent}
                       />
                     </div>
                   ) : null}
@@ -1107,6 +1139,61 @@ export default function KioskApp() {
                     </div>
                   </div>
 
+                  {canDuplex ? (
+                    <div className="space-y-2">
+                      <p className="px-0.5 font-medium text-xs uppercase tracking-wider text-zinc-500">
+                        Sides
+                      </p>
+                      <div className="grid grid-cols-2 gap-3" role="group" aria-label="Sides">
+                        <button
+                          type="button"
+                          aria-pressed={!duplex}
+                          onClick={() => setDuplex(false)}
+                          className="el-mode-card"
+                        >
+                          {!duplex ? (
+                            <motion.span
+                              layoutId="sides-indicator"
+                              transition={{ type: "spring", stiffness: 520, damping: 36 }}
+                              aria-hidden="true"
+                              className="absolute top-3 right-3 size-2.5 rounded-full bg-[#0a0a0d]"
+                            />
+                          ) : null}
+                          <span className="block font-semibold text-sm text-zinc-950">One side</span>
+                          <span className="num mt-1 block text-xs text-zinc-500">
+                            {job.pages * copies} sheets
+                          </span>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-pressed={duplex}
+                          onClick={() => setDuplex(true)}
+                          className="el-mode-card"
+                        >
+                          {duplex ? (
+                            <motion.span
+                              layoutId="sides-indicator"
+                              transition={{ type: "spring", stiffness: 520, damping: 36 }}
+                              aria-hidden="true"
+                              className="absolute top-3 right-3 size-2.5 rounded-full bg-[#0a0a0d]"
+                            />
+                          ) : null}
+                          <span className="block font-semibold text-sm text-zinc-950">Front &amp; back</span>
+                          <span className="num mt-1 block text-xs text-zinc-500">
+                            {Math.ceil(job.pages / 2) * copies} sheets
+                          </span>
+                        </button>
+                      </div>
+                      {duplex ? (
+                        <p className="px-0.5 text-xs leading-relaxed text-zinc-500">
+                          Same price. The printer stops halfway and your phone shows you how to
+                          turn the paper over.
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {/* Live price strip */}
                   <div className="el-card flex items-baseline justify-between gap-4 px-5 py-4">
                     <span className="num text-xs text-zinc-500">
@@ -1167,6 +1254,18 @@ export default function KioskApp() {
                           {job.color ? "Colour" : "Black & white"}
                         </dd>
                       </div>
+                      {job.duplex ? (
+                        <div className="flex items-center justify-between py-3">
+                          <dt className="text-zinc-500">Sides</dt>
+                          <dd className="font-medium text-zinc-950">Front &amp; back</dd>
+                        </div>
+                      ) : null}
+                      {job.scalePercent !== 100 ? (
+                        <div className="flex items-center justify-between py-3">
+                          <dt className="text-zinc-500">Size on paper</dt>
+                          <dd className="num font-medium text-zinc-950">{job.scalePercent}%</dd>
+                        </div>
+                      ) : null}
                       <div className="flex items-center justify-between py-3">
                         <dt className="text-zinc-500">Rate</dt>
                         <dd className="num font-medium text-zinc-950">
@@ -1374,7 +1473,9 @@ export default function KioskApp() {
                               ? "Session expired"
                               : job.state === "PAID" && queue && queue.position > 1
                                 ? "You're in the queue"
-                                : "Printing your job"}
+                                : job.waitingForFlip
+                                  ? "Turn the paper over"
+                                  : "Printing your job"}
                       </h2>
                       <p className="text-sm text-zinc-500">
                         {job.state === "DONE"
@@ -1390,7 +1491,31 @@ export default function KioskApp() {
                     />
                   </div>
 
-                  {queue && (job.state === "PAID" || job.state === "PRINTING") ? (
+                  {job.waitingForFlip ? (
+                    <div className="el-card space-y-4 p-5" role="status">
+                      <ol className="list-decimal space-y-2 pl-5 text-sm leading-relaxed text-zinc-700">
+                        <li>Wait for the last sheet, then take your pages. Keep them in order.</li>
+                        <li>
+                          Hold the stack with the <strong>blank side facing you</strong> and the top
+                          of the page pointing <strong>down</strong>.
+                        </li>
+                        <li>Put it in the rear paper slot, in front of the other paper.</li>
+                      </ol>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handlePaperTurned}
+                        className="el-btn-primary w-full"
+                      >
+                        {busy ? "Starting…" : "Done, print the back"}
+                      </button>
+                      <p className="text-xs text-zinc-500">
+                        The printer continues by itself after 3 minutes.
+                      </p>
+                    </div>
+                  ) : null}
+
+                  {queue && !job.waitingForFlip && (job.state === "PAID" || job.state === "PRINTING") ? (
                     <QueueCard queue={queue} printing={job.state === "PRINTING"} />
                   ) : null}
 

@@ -495,7 +495,8 @@ export default function StationPanel() {
                               #{q.queuePosition} · {q.originalName}
                             </p>
                             <p className="num text-xs text-zinc-500">
-                              {q.pages}p × {q.copies} ({q.color ? "Colour" : "B&W"}) ·{" "}
+                              {q.pages}p × {q.copies} ({q.color ? "Colour" : "B&W"}
+                              {q.duplex ? ", front & back" : ""}) ·{" "}
                               {formatRupees(q.amountPaise)}
                             </p>
                           </div>

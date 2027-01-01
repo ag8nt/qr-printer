@@ -29,6 +29,7 @@ let sumatraPath = null;
 const DRY_RUN = process.argv.includes("--dry-run") || process.env.KIOSK_AGENT_DRY_RUN === "1";
 const POLL_MS = 5000;
 const HEARTBEAT_MS = 8000;
+const FLIP_WAIT_MS = 3 * 60_000;
 
 if (!AGENT_SECRET) {
   console.error(
@@ -201,10 +202,11 @@ async function waitForCupsPrint(printerName, requestId, sheets) {
   }
 }
 
-async function printFile({ filePath, printerName, driver, copies, color, pages }) {
+/** side is "odd" or "even" to print only the fronts or backs; leave it out for every page. */
+async function printFile({ filePath, printerName, driver, copies, color, pages, side }) {
   if (DRY_RUN || driver === "test") {
     console.log(
-      `[agent] Simulated print: ${copies}x ${color ? "colour" : "B&W"} -> "${printerName || "Test Spooler"}"`,
+      `[agent] Simulated print: ${copies}x ${color ? "colour" : "B&W"}${side ? ` (${side} pages)` : ""} -> "${printerName || "Test Spooler"}"`,
     );
     await sleep(900);
     return;
@@ -223,7 +225,7 @@ async function printFile({ filePath, printerName, driver, copies, color, pages }
         "-print-to",
         printerName,
         "-print-settings",
-        `${copies}x,${colorFlag},fit,paper=A4`,
+        `${copies}x,${colorFlag},fit,paper=A4${side ? `,${side}` : ""}`,
         "-silent",
         filePath,
       ],
@@ -240,6 +242,7 @@ async function printFile({ filePath, printerName, driver, copies, color, pages }
       // Drivers name this differently (Epson uses Ink) and ignore names they do not know.
       args.push("-o", "Ink=MONO", "-o", "ColorModel=Gray");
     }
+    if (side) args.push("-o", `page-set=${side}`);
     args.push(filePath);
     const { stdout } = await execFileAsync("lp", args, { timeout: 60_000, env: LINUX_ENV });
     const requestId = stdout.match(/request id is (\S+)/)?.[1];
@@ -303,6 +306,30 @@ async function reportResult(job, result) {
   console.error(`[agent] Job ${id} is ${result.status}. Resolve it by hand in /station.`);
 }
 
+/**
+ * The Epson L3250 cannot turn paper over, so the student does it and taps a button on their phone.
+ * If nobody taps, print anyway: unturned paper only means the backs come out on fresh sheets.
+ */
+async function waitForFlip(job) {
+  const report = async (flip) => {
+    const res = await authFetch("/api/station/poll", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ busyJobId: job.id, flip }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.ok && (await res.json()).flipped === true;
+  };
+  console.log("[agent] Fronts printed. Waiting for the paper to be turned over...");
+  const deadline = Date.now() + FLIP_WAIT_MS;
+  while (Date.now() < deadline) {
+    if (await report("waiting").catch(() => false)) return;
+    await sleep(3000);
+  }
+  console.warn("[agent] Nobody confirmed turning the paper over. Printing the backs anyway.");
+  await report("done").catch(() => false);
+}
+
 async function processJob(job, station) {
   const tmpFile = path.join(os.tmpdir(), `kiosk-${job.id}.pdf`);
   console.log(
@@ -330,14 +357,23 @@ async function processJob(job, station) {
     await fs.writeFile(tmpFile, bytes);
 
     const { driver } = await detectPrintersAndDriver();
-    await printFile({
-      filePath: tmpFile,
-      printerName: station.activePrinter,
-      driver,
-      copies: job.copies,
-      color: job.color,
-      pages: job.pages,
-    });
+    const print = (side) =>
+      printFile({
+        filePath: tmpFile,
+        printerName: station.activePrinter,
+        driver,
+        copies: job.copies,
+        color: job.color,
+        pages: job.pages,
+        side,
+      });
+    if (job.duplex) {
+      await print("odd");
+      await waitForFlip(job);
+      await print("even");
+    } else {
+      await print();
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : "Print failed on station.";
     console.error(`[agent] Print failed for ${job.id.slice(0, 8)}:`, message);
